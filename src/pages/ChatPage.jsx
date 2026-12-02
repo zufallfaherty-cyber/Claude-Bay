@@ -214,6 +214,10 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
   const setSidRef = useRef(setCurrentSessionId)
   const supabaseRef = useRef(supabase)
   const userRef = useRef(user)
+  // Nudge alerts stay on the server for 20 entries now. Remember which ones we
+  // already merged so the 3-minute poll doesn't re-fetch them every time, while
+  // a failed merge stays unmarked and gets retried on the next poll.
+  const handledNudgeIdsRef = useRef(new Set())
 
   // Keep refs in sync
   useEffect(() => { messagesRef.current = messages }, [messages])
@@ -377,8 +381,10 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
           nudges.forEach(n => {
             const targetSid = n.session_id
             if (!targetSid) return
+            if (n.id && handledNudgeIdsRef.current.has(n.id)) return
             if (sb && uid) {
               fetchMessages(sb, targetSid, uid).then(sbMsgs => {
+                if (n.id) handledNudgeIdsRef.current.add(n.id)
                 if (sbMsgs.length > 0) {
                   // Merge: don't replace local messages, just add new ones from Supabase
                   const currentMsgs = targetSid === currentSid ? messagesRef.current : loadMessagesLocal(targetSid)
@@ -513,26 +519,72 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
     stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60
   }
 
-  // Persist messages after streaming completes
+  // Persist messages after streaming completes.
+  // Old code POSTed the entire message list (up to 300 msgs, ~1.6MB with image
+  // attachments) on every reply. On a flaky mobile link to Hong Kong that upload
+  // stalled until Caddy aborted it (~90s), and the stuck request starved
+  // load-messages / chat / call sharing the same connection. Now we only send
+  // messages the server has not confirmed yet, batched to ~32KB per request.
+  const syncedIdsRef = useRef(new Map()) // sessionId -> Set of confirmed message ids
+  const savingRef = useRef(false)
+  const [saveTick, setSaveTick] = useState(0)
+
   useEffect(() => {
-    if (!streaming && currentSessionId && messages.length > 0) {
-      const sb = supabaseRef.current
-      saveMessagesLocal(currentSessionId, messages)
-      if (user?.id) {
-        const s = sessions.find(s => s.id === currentSessionId)
-        fetch('https://124-156-142-6.sslip.io/api/save-chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            user_id: user.id,
-            session_id: currentSessionId,
-            session_name: s?.name || '新对话',
-            messages,
-          }),
-        }).then(r => r.json()).catch(() => {})
-      }
+    if (streaming || !currentSessionId || messages.length === 0) return
+    saveMessagesLocal(currentSessionId, messages)
+    const uid = user?.id
+    if (!uid || savingRef.current) return
+
+    let ids = syncedIdsRef.current.get(currentSessionId)
+    if (!ids) {
+      // First save for this session: assume the server already has history from
+      // the old full-upload scheme; only re-send the tail as a safety net.
+      ids = new Set(messages.slice(0, -40).map(m => m.id))
+      syncedIdsRef.current.set(currentSessionId, ids)
     }
-  }, [streaming, currentSessionId, messages])
+    const toSend = messages.filter(m => !ids.has(m.id))
+    if (toSend.length === 0) return
+
+    const sname = sessions.find(s => s.id === currentSessionId)?.name || '新对话'
+    const timeout = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+      ? () => AbortSignal.timeout(20000)
+      : () => undefined
+    savingRef.current = true
+    ;(async () => {
+      try {
+        let batch = []
+        let size = 0
+        const flush = async () => {
+          if (batch.length === 0) return
+          const res = await fetch('https://124-156-142-6.sslip.io/api/save-chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ user_id: uid, session_id: currentSessionId, session_name: sname, messages: batch }),
+            signal: timeout(),
+          })
+          const d = await res.json()
+          if (!d?.ok) throw new Error(d?.error || 'save-chat failed')
+          batch.forEach(m => ids.add(m.id))
+          batch = []
+          size = 0
+        }
+        for (const m of toSend) {
+          const bytes = JSON.stringify(m).length
+          if (batch.length > 0 && size + bytes > 32 * 1024) await flush()
+          batch.push(m)
+          size += bytes
+        }
+        await flush()
+      } catch {
+        // Retry in 8s while still on this session; unsaved ids stay pending.
+        setTimeout(() => { if (sidRef.current === currentSessionId) setSaveTick(t => t + 1) }, 8000)
+      } finally {
+        savingRef.current = false
+        // Messages that arrived while this batch was uploading still need a pass.
+        if (messagesRef.current.some(m => !ids.has(m.id))) setTimeout(() => setSaveTick(t => t + 1), 0)
+      }
+    })()
+  }, [streaming, currentSessionId, messages, sessions, user, saveTick])
 
   // Pull sessions from Supabase and merge with localStorage (recovery)
   useEffect(() => {

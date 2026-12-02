@@ -1605,11 +1605,12 @@ app.post('/api/push-subscribe', (req, res) => {
   res.json({ ok: true, count: pushSubscriptions.length })
 })
 
-// ── Get pending nudge messages (cleared after read) ──
+// ── Get recent nudge messages ──
+// Keep the last 20 instead of clearing on read: a read that fails mid-way used
+// to lose the alert permanently (frontend watches this to pull new messages from
+// Supabase). The client dedupes by id.
 app.get('/api/nudge-messages', (_req, res) => {
-  const msgs = [...nudgeMessages]
-  nudgeMessages.length = 0
-  res.json(msgs)
+  res.json(nudgeMessages.slice(-20))
 })
 
 // ── AI Nudge: proactive messaging check ──
