@@ -383,7 +383,7 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
             if (!targetSid) return
             if (n.id && handledNudgeIdsRef.current.has(n.id)) return
             if (sb && uid) {
-              fetchMessages(sb, targetSid, uid).then(sbMsgs => {
+              fetchMessages(sb, targetSid, uid, 100).then(sbMsgs => {
                 if (n.id) handledNudgeIdsRef.current.add(n.id)
                 if (sbMsgs.length > 0) {
                   // Merge: don't replace local messages, just add new ones from Supabase
@@ -438,11 +438,12 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
       setRefreshing(false)
     }
     // 兜底：请求可能挂起（比如后端不通后降级直连被墙的 Supabase），
-    // 最多转 4 秒就停，绝不无限转圈。
-    const guard = setTimeout(stop, 4000)
+    // 最多转 6 秒就停，绝不无限转圈。
+    const guard = setTimeout(stop, 6000)
     try {
       // 两个请求并行：一个挂了不影响另一个的结果落地
-      const msgsTask = fetchMessages(sb, sid, uid).then(sbMsgs => {
+      // 只拉最近 100 条：刷新只需要补新消息，全量历史又慢又没必要
+      const msgsTask = fetchMessages(sb, sid, uid, 100).then(sbMsgs => {
         if (!alive) return
         const localIds = new Set(messagesRef.current.map(m => m.id))
         const newFromSb = sbMsgs.filter(m => !localIds.has(m.id))

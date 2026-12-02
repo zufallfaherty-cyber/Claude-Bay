@@ -47,11 +47,16 @@ export async function updateSession(supabase, id, updates) {
 
 // ── Messages ──
 
-export async function fetchMessages(supabase, sessionId, userId) {
-  // Prefer server API (bypasses RLS issues)
+export async function fetchMessages(supabase, sessionId, userId, limit) {
+  // Prefer server API (bypasses RLS issues). `limit` is for refresh/poll calls
+  // that only need the newest messages; omitting it keeps the full-history load.
   if (userId && sessionId) {
     try {
-      const res = await fetch(`${API_BASE}/api/load-messages?user_id=${encodeURIComponent(userId)}&session_id=${encodeURIComponent(sessionId)}`)
+      const url = `${API_BASE}/api/load-messages?user_id=${encodeURIComponent(userId)}&session_id=${encodeURIComponent(sessionId)}${limit ? `&limit=${limit}` : ''}`
+      const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+        ? AbortSignal.timeout(15000)
+        : undefined
+      const res = await fetch(url, { signal })
       const json = await res.json()
       if (json.data) {
         return json.data.map(m => ({
@@ -62,7 +67,12 @@ export async function fetchMessages(supabase, sessionId, userId) {
           timestamp: new Date(m.created_at).getTime(),
         }))
       }
-    } catch (e) { console.error('fetchMessages via API:', e) }
+    } catch (e) {
+      // A timeout means the server route is slow/unreachable — the Supabase
+      // fallback below is blocked in China and would just hang longer.
+      if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return []
+      console.error('fetchMessages via API:', e)
+    }
   }
   // Fallback to direct Supabase
   if (!supabase) return []
