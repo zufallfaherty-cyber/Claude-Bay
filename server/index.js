@@ -695,6 +695,7 @@ app.post('/api/save-chat', async (req, res) => {
   try {
     saveChatCount++
     const { user_id, session_id, session_name, messages } = req.body
+    console.log(`[SaveChat] msgs=${messages?.length || 0} bytes=${req.headers['content-length'] || '?'}`)
     if (!user_id || !session_id) return res.json({ ok: false, error: 'missing params' })
 
     // Upsert session (frontend always sends valid UUIDs now)
@@ -775,7 +776,23 @@ app.get('/api/load-messages', async (req, res) => {
       .order('created_at', { ascending: false })
       .limit(rowLimit)
     if (error) return res.json({ data: [], error: error.message })
-    res.json({ data: (data || []).reverse() })
+    const rows = (data || []).reverse()
+    // Keep the newest 20 messages intact (AI context + lightbox). Older image
+    // attachments fall back to their 256px thumb: 17 old photos used to make
+    // every chat load ~4MB, and the list only ever shows them as thumbnails.
+    const KEEP_FULL = 20
+    const out = rows.map((m, i) => {
+      if (i >= rows.length - KEEP_FULL || !Array.isArray(m.attachments) || m.attachments.length === 0) return m
+      let changed = false
+      const attachments = m.attachments.map(a => {
+        const isImage = a?.type === 'image' || (typeof a?.data === 'string' && a.data.startsWith('data:image'))
+        if (!isImage || !a.data || !a.thumb || a.data.length <= a.thumb.length) return a
+        changed = true
+        return { ...a, data: a.thumb }
+      })
+      return changed ? { ...m, attachments } : m
+    })
+    res.json({ data: out })
   } catch (e) { res.json({ data: [], error: e.message }) }
 })
 
