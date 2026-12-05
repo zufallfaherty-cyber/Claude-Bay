@@ -20,7 +20,7 @@
 ## 当前状态（2026-12-02）
 
 - **前端 PWA**：Vercel → https://claude-bay-two.vercel.app （用户决定继续留在 Vercel，迁移已回退）
-- **后端 bayapi**：腾讯云香港 `124.156.142.6`，Docker（`~/bayapi` + `~/docker-compose.yml`），Caddy 反代 → https://124-156-142-6.sslip.io （已开 `encode zstd gzip`）
+- **后端 bayapi**：腾讯云香港 `124.156.142.6`，Docker（`~/bayapi` + `~/docker-compose.yml`），Caddy 反代 → https://124-156-142-6.sslip.io （压缩改为 `encode gzip`，**别再开 zstd**，见 12-05）
 - **记忆引擎 baymemory**：同机容器 `baymemory:8000`（内网），数据在命名卷 `buckets`
 - **模型**：jiushi `[k-高缓按量]claude-opus-5.5`（前端设置页手填，注意点号 `5.5`）。单条约 ¥0.01，缓存读 ¥0.16/M 已生效。备选 jumengai `【CCMAX】claude-opus-5-5`（约 ¥0.04~0.05/条），设置页可一键切。
   - 密钥服务器托管：前端只存 `__relay__:<站点名>`，真实 key 在 `~/bayapi-data/relay-presets.json`
@@ -28,6 +28,15 @@
 - ⚠️ **手机连后端必须直连**：Shadowrocket 要给 `sslip.io` / `124.156.142.6/32` 加 DIRECT。出现 Load failed 先关梯子试。
 
 ## 最近改动
+
+### 2026-12-05 首页图片/记忆库/消息全部加载不出：Caddy zstd 压缩被梯子骗了（✅ 已修复）
+- **症状**：首页图片不显示、记忆库一直转、消息不刷新；但聊天能发、记录也在存、后端/Supabase/模型全健康。
+- **根因**：Caddy 12-02 起配置 `encode zstd gzip`。今天用户梯子节点开始在请求头注入 `Accept-Encoding: ...zstd`（iPhone 原生不会发）；Caddy 据此返回 zstd 压缩的 JSON/图片数据，**iOS Safari 解不了 zstd** → 所有大响应 GET（load-messages、memories/all、album）卡死。发消息是小的 POST 不压缩，所以照常。
+- **证据**：服务器日志里 iPhone 请求头含 zstd；模拟 iPhone 请求返回 `Content-Encoding: zstd`；Caddyfile mtime 12-02 17:37、进程 11-08 起未重启（排除服务端变化）。
+- **修复**：`/etc/caddy/Caddyfile` 的 `encode zstd gzip` → `encode gzip`（备份 `Caddyfile.bak-20261205`），`systemctl reload caddy`。复测同样请求返回 gzip、正常 JSON，load-messages/album/memories 均 200。
+- **教训**：**Caddy 永远只用 gzip（或 br），不要开 zstd** —— 代理会谎报客户端能力，跨境链路上这是定时炸弹。
+- **同日叠加问题**：修完 zstd 后 App 仍全挂、后端 15 分钟零请求 → 手机整个连不到香港后端。手机 Safari 打开 `/api/health` 显示不了，**换了一个梯子节点后恢复**。所以本次是「梯子节点不通 + zstd 解不开」两个独立问题叠加，别只排查一个。
+- **证书**：`124-156-142-6.sslip.io` Let's Encrypt，2026-10-25 签发 → 2027-01-23 到期，Caddy 自动续期，无需手动。
 
 ### 2026-12-02 连接失败 / Load failed / 消息不刷新 / 电话打不了（✅ 已上线并验证）
 - **根因（两层）**：① 每句 `save-chat` 全量重传 1.6MB，跨境传不完被 Caddy 约 90s 掐断，同连接上的 chat/load/call 一起超时；② 手机走梯子代理（出口 `103.151.172.x`），线路对香港 POST 极不稳，改增量后 11KB 也断。
@@ -51,6 +60,7 @@
 
 ## 按日期索引（细节 → grep PROGRESS-DETAIL.md）
 
+- **2026-12-05** 图片/记忆库/消息全挂：Caddy `encode zstd gzip` 被梯子注入的 zstd 头误导，Safari 解不了 → 改 `encode gzip` 修复（✅ 已上线）；证书 2027-01-23 到期、Caddy 自动续
 - **2026-12-02** 连接失败/Load failed 全链路修复：save-chat 1.6MB → 增量（~1KB）、nudge 提醒保留 20 条、梯子代理排查；load-messages 4.2MB → 313KB（老图缩略图 + gzip）；刷新按钮只拉 100 条 / 6s（✅ 已上线）
 - **2026-11-20** 新记忆「新鲜保底」+ 聊天记忆 7 条/5 分钟；记忆库页面分页加载（✅ 已上线）
 - **2026-11-18** 切到 jiushi `[k-高缓按量]claude-opus-5.5`：单条 ¥0.0103（省约 4 倍），缓存终于生效（缓存读 ¥0.16/M）；聊天页手动刷新按钮（✅ 已上线；含「转圈不停」修复与 UI 微调）；iOS 切回前台键盘遮挡修复（✅ 已上线）；相册首屏本地优先（✅ 已上线）
