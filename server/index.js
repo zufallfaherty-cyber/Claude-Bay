@@ -760,13 +760,15 @@ app.get('/api/load-sessions', async (req, res) => {
 })
 
 // ── Load messages (server-side, bypasses RLS) ──
-// NOTE: Supabase defaults to 1000 rows max. We fetch newest 600 in descending
+// NOTE: Supabase defaults to 1000 rows max. We fetch newest 300 in descending
 // order then reverse, so we always get the most recent messages first.
+// 600 条含图带附件时压缩后近 500KB，跨境手机端要 20~30 秒（前端 15 秒就超时
+// 丢掉了推送消息的合并），降回 300 条。
 app.get('/api/load-messages', async (req, res) => {
   if (!supabaseAdmin) return res.json({ data: [] })
   const { user_id, session_id, limit } = req.query
   if (!user_id || !session_id) return res.json({ data: [] })
-  const rowLimit = parseInt(limit) || 600
+  const rowLimit = Math.min(parseInt(limit) || 300, 600)
   try {
     const { data, error } = await supabaseAdmin
       .from('chat_messages')

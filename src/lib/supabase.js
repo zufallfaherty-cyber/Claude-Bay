@@ -53,8 +53,9 @@ export async function fetchMessages(supabase, sessionId, userId, limit) {
   if (userId && sessionId) {
     try {
       const url = `${API_BASE}/api/load-messages?user_id=${encodeURIComponent(userId)}&session_id=${encodeURIComponent(sessionId)}${limit ? `&limit=${limit}` : ''}`
+      // 跨境链路慢时 100~250 条也要 5~20 秒；15 秒会把推送消息的合并一起掐掉
       const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
-        ? AbortSignal.timeout(15000)
+        ? AbortSignal.timeout(30000)
         : undefined
       const res = await fetch(url, { signal })
       const json = await res.json()

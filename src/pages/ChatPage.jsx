@@ -257,7 +257,7 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
         sidRef.current = bestSid
         // Also enrich from Supabase in background (merge messages saved by server/nudge, don't replace local)
         if (sb && user?.id) {
-          fetchMessages(sb, bestSid, user?.id).then(sbMsgs => {
+          fetchMessages(sb, bestSid, user?.id, 250).then(sbMsgs => {
             // 正在流式（比如未接来电的那句）就别覆盖，否则刚生成的消息会被冲掉
             if (streamingRef.current) return
             if (sbMsgs.length > 0) {
@@ -284,7 +284,7 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
           const lastRealSession = sbSessions.find(s => !s.name?.startsWith('💌'))
           const lastSid = lastRealSession ? lastRealSession.id : sbSessions[0]?.id
           if (lastSid) {
-            fetchMessages(sb, lastSid, user?.id).then(sbMsgs => {
+            fetchMessages(sb, lastSid, user?.id, 250).then(sbMsgs => {
               if (streamingRef.current) return
               if (sbMsgs.length > 0) {
                 const capped = sbMsgs.slice(-MAX_LOADED_MSGS)
@@ -312,7 +312,7 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
         setMessages(existing)
         // Background: merge Supabase messages (for nudge messages written by server)
         if (sb && user?.id) {
-          fetchMessages(sb, currentSessionId, user?.id).then(sbMsgs => {
+          fetchMessages(sb, currentSessionId, user?.id, 250).then(sbMsgs => {
             if (streamingRef.current) return
             const localIds = new Set(existing.map(m => m.id))
             const newFromSb = sbMsgs.filter(m => !localIds.has(m.id))
@@ -327,7 +327,7 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
       } else {
         // Local empty — try Supabase before showing blank
         if (sb && user?.id) {
-          fetchMessages(sb, currentSessionId, user?.id).then(sbMsgs => {
+          fetchMessages(sb, currentSessionId, user?.id, 250).then(sbMsgs => {
             if (sbMsgs.length > 0) {
               const capped = sbMsgs.slice(-MAX_LOADED_MSGS)
               saveMessagesLocal(currentSessionId, capped)
@@ -374,34 +374,44 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
         .then(nudges => {
           if (!Array.isArray(nudges) || nudges.length === 0) return
           const sb = supabaseRef.current
-          const currentSid = sidRef.current
           const uid = userRef.current?.id
           // 未接来电后他要再打：恢复来电卡片
           if (nudges.some(n => n.invite)) setCallInvite(true)
+          // 按会话去重：最近 20 条推送可能全在同一个会话里，只拉一次。
+          // 旧写法是每条推送各发一个请求，并发 20 个 100 条响应，手机端直接超时。
+          const pendingBySid = new Map()
           nudges.forEach(n => {
             const targetSid = n.session_id
             if (!targetSid) return
             if (n.id && handledNudgeIdsRef.current.has(n.id)) return
-            if (sb && uid) {
+            if (!pendingBySid.has(targetSid)) pendingBySid.set(targetSid, [])
+            pendingBySid.get(targetSid).push(n)
+          })
+          if (sb && uid) {
+            pendingBySid.forEach((ns, targetSid) => {
               fetchMessages(sb, targetSid, uid, 100).then(sbMsgs => {
-                if (n.id) handledNudgeIdsRef.current.add(n.id)
+                ns.forEach(n => { if (n.id) handledNudgeIdsRef.current.add(n.id) })
                 if (sbMsgs.length > 0) {
                   // Merge: don't replace local messages, just add new ones from Supabase
-                  const currentMsgs = targetSid === currentSid ? messagesRef.current : loadMessagesLocal(targetSid)
+                  const isCurrent = targetSid === sidRef.current
+                  const currentMsgs = isCurrent ? messagesRef.current : loadMessagesLocal(targetSid)
                   const localIds = new Set(currentMsgs.map(m => m.id))
                   const newFromSb = sbMsgs.filter(m => !localIds.has(m.id))
                   if (newFromSb.length > 0) {
                     const merged = [...currentMsgs, ...newFromSb].sort((a, b) => a.timestamp - b.timestamp)
                     const capped = merged.slice(-MAX_LOADED_MSGS)
                     saveMessagesLocal(targetSid, capped)
-                    if (targetSid === currentSid && !streamingRef.current) {
+                    // 刚打开 App、会话还没恢复（sid 为空）时也直接渲染，
+                    // 否则这条推送要等下一次 3 分钟轮询才出现。
+                    if ((isCurrent || !sidRef.current) && !streamingRef.current) {
+                      messagesRef.current = capped
                       setMessages(capped)
                     }
                   }
                 }
               }).catch(() => {})
-            }
-          })
+            })
+          }
           // Refresh sessions list to reflect updated timestamps
           if (sb && uid) {
             fetchSessions(sb, uid).then(sbSessions => {
