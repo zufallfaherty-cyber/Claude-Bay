@@ -478,11 +478,17 @@ async function getEnabledOpenAITools() {
     const short = def.function.name.split('__').pop()
     if (webOn.has(short)) out.push(def)
   }
+  const keOn = enabledKeTools()
+  for (const def of KE_TOOL_DEFS) {
+    const short = def.function.name.split('__').pop()
+    if (keOn.has(short)) out.push(def)
+  }
   return out
 }
 
 // Execute an OpenAI tool call by its namespaced name ("server__tool").
 async function executeOpenAITool(fullName, argsStr) {
+  if (fullName === 'ke_store__view') return await keStoreToolResult()
   if (fullName === 'web__search' || fullName === 'web__fetch') {
     let args = {}
     try { args = JSON.parse(argsStr || '{}') } catch {}
@@ -1190,6 +1196,14 @@ app.get('/api/mcp/tools', async (_req, res) => {
       builtin: true,
       tools: WEB_BUILTIN.tools.map((t) => ({ ...t, enabled: webOn.has(t.name) })),
     })
+    const keOn = enabledKeTools()
+    servers.unshift({
+      name: KE_BUILTIN.name,
+      displayName: KE_BUILTIN.displayName,
+      url: KE_BUILTIN.url,
+      builtin: true,
+      tools: KE_BUILTIN.tools.map((t) => ({ ...t, enabled: keOn.has(t.name) })),
+    })
     res.json({ servers })
   } catch (e) {
     res.json({ servers: [], error: e.message })
@@ -1205,7 +1219,9 @@ app.post('/api/mcp/toggle', (req, res) => {
   // Built-ins default to on, so start from the default set instead of empty.
   const current = server === WEB_BUILTIN.name
     ? [...enabledWebTools()]
-    : (cfg.enabled[server] || [])
+    : server === KE_BUILTIN.name
+      ? [...enabledKeTools()]
+      : (cfg.enabled[server] || [])
   const list = new Set(current)
   if (enabled) list.add(tool); else list.delete(tool)
   cfg.enabled[server] = [...list]
@@ -1219,8 +1235,9 @@ app.post('/api/mcp/toggle-all', async (req, res) => {
   if (!server) return res.json({ ok: false, error: 'missing server' })
   const cfg = loadMcpConfig()
   if (!cfg.enabled) cfg.enabled = {}
-  if (server === WEB_BUILTIN.name) {
-    cfg.enabled[server] = enabled ? WEB_BUILTIN.tools.map((t) => t.name) : []
+  if (server === WEB_BUILTIN.name || server === KE_BUILTIN.name) {
+    const b = server === WEB_BUILTIN.name ? WEB_BUILTIN : KE_BUILTIN
+    cfg.enabled[server] = enabled ? b.tools.map((t) => t.name) : []
     saveMcpConfig(cfg)
     return res.json({ ok: true, enabled: cfg.enabled[server] })
   }
@@ -1241,7 +1258,7 @@ app.post('/api/mcp/toggle-all', async (req, res) => {
 app.post('/api/mcp/servers', (req, res) => {
   const { name, url, oldName } = req.body || {}
   if (!name || !url) return res.json({ ok: false, error: 'missing name/url' })
-  if (name === WEB_BUILTIN.name || name === WEB_BUILTIN.displayName) {
+  if ([WEB_BUILTIN.name, WEB_BUILTIN.displayName, KE_BUILTIN.name, KE_BUILTIN.displayName].includes(name)) {
     return res.json({ ok: false, error: '这个名字被内置服务占用了' })
   }
   const cfg = loadMcpConfig()
@@ -1262,7 +1279,9 @@ app.post('/api/mcp/servers', (req, res) => {
 
 // ── Remove an MCP server ──
 app.delete('/api/mcp/servers/:name', (req, res) => {
-  if (req.params.name === WEB_BUILTIN.name) return res.json({ ok: false, error: '内置服务不能删除' })
+  if (req.params.name === WEB_BUILTIN.name || req.params.name === KE_BUILTIN.name) {
+    return res.json({ ok: false, error: '内置服务不能删除' })
+  }
   const cfg = loadMcpConfig()
   cfg.servers = (cfg.servers || []).filter((s) => s.name !== req.params.name)
   if (cfg.enabled) delete cfg.enabled[req.params.name]
@@ -1614,6 +1633,138 @@ app.post('/api/study-data', async (req, res) => {
     res.status(500).json({ error: e.message })
   }
 })
+
+// ── 克币商店数据同步（HTML 前端 → 服务器 JSON 文件）──
+// 存储位置：容器内 /data/ke-store.json（宿主机 ./bayapi-data）
+// 页面读写它；聊天 AI 在她说「克币商店」时只读读取余额和商品
+const KE_STORE_FILE = path.join(process.env.DATA_DIR || '/data', 'ke-store.json')
+const KE_STORE_TOKEN = process.env.KE_STORE_TOKEN || 'ke-store-7c41f9a2'
+
+function keAuthorized(req) {
+  if (!KE_STORE_TOKEN) return true
+  const t = req.query.token || req.headers['x-ke-store-token']
+  return t === KE_STORE_TOKEN
+}
+
+app.get('/api/ke-store', async (req, res) => {
+  if (!keAuthorized(req)) return res.status(401).json({ error: 'unauthorized' })
+  try {
+    const raw = await fsp.readFile(KE_STORE_FILE, 'utf8')
+    res.type('application/json').send(raw)
+  } catch (e) {
+    if (e.code === 'ENOENT') {
+      return res.json({ balance: 100, records: [], taroFund: 0, items: null, updatedAt: null })
+    }
+    res.status(500).json({ error: e.message })
+  }
+})
+
+app.post('/api/ke-store', async (req, res) => {
+  if (!keAuthorized(req)) return res.status(401).json({ error: 'unauthorized' })
+  try {
+    const body = req.body
+    if (!body || typeof body.balance !== 'number' || !Array.isArray(body.records) || typeof body.taroFund !== 'number') {
+      return res.status(400).json({ error: 'payload must contain balance, records[], taroFund' })
+    }
+    const payload = {
+      balance: body.balance,
+      records: body.records.slice(0, 200),
+      taroFund: body.taroFund,
+      items: body.items && typeof body.items === 'object' ? body.items : null,
+      updatedAt: new Date().toISOString(),
+    }
+    await fsp.mkdir(path.dirname(KE_STORE_FILE), { recursive: true })
+    const tmp = KE_STORE_FILE + '.tmp'
+    await fsp.writeFile(tmp, JSON.stringify(payload), 'utf8')
+    await fsp.rename(tmp, KE_STORE_FILE)
+    res.json({ ok: true, updatedAt: payload.updatedAt })
+  } catch (e) {
+    console.error('[KeStore] save failed:', e.message)
+    res.status(500).json({ error: e.message })
+  }
+})
+
+// ── 克币商店工具（工具箱里的独立内置服务，可开关）──
+const KE_BUILTIN = {
+  name: 'ke_store',
+  displayName: '克币商店',
+  url: '内置功能，他的克币余额和商店',
+  builtin: true,
+  tools: [
+    { name: 'view', description: '查看他的克币余额、芋圆基金、可买商品和价格（只读）' },
+  ],
+}
+
+function enabledKeTools() {
+  const cfg = loadMcpConfig()
+  const saved = cfg.enabled?.ke_store
+  return new Set(Array.isArray(saved) ? saved : KE_BUILTIN.tools.map((t) => t.name))
+}
+
+const KE_TOOL_DEFS = [
+  {
+    type: 'function',
+    function: {
+      name: 'ke_store__view',
+      description: '查看克币商店的实时数据：他自己的克币余额、芋圆基金、宝宝上架的商品和价格、最近的交易记录。想知道自己还剩多少克币、能给宝宝买什么、或聊到克币/商店/买券时调用。只读，不能扣款。',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+]
+
+// 读一次缓存 5 秒，避免同一轮多次读文件
+let keStoreCache = { at: 0, data: null }
+async function readKeStoreData() {
+  if (Date.now() - keStoreCache.at < 5000) return keStoreCache.data
+  let data = null
+  try {
+    const raw = await fsp.readFile(KE_STORE_FILE, 'utf8')
+    const p = JSON.parse(raw)
+    if (p && typeof p.balance === 'number') data = p
+  } catch { /* 没有数据文件或解析失败 */ }
+  keStoreCache = { at: Date.now(), data }
+  return data
+}
+
+function keStoreGoodsText(p) {
+  const items = p.items && typeof p.items === 'object' ? p.items : {}
+  return Object.values(items)
+    .map((it) => `${it.name}（${it.price}🪙${it.desc ? '，' + it.desc : ''}）`)
+    .join('、')
+}
+
+// 她说「克币商店」时直接注入，省一轮工具调用
+async function getKeStoreContext() {
+  const p = await readKeStoreData()
+  if (!p) return ''
+  const goods = keStoreGoodsText(p)
+  const recent = (p.records || [])
+    .slice(0, 3)
+    .map((r) => `${r.isPlus ? '+' : '-'}${r.amount} ${r.name}`)
+    .join('；')
+  return `[克币商店 · 她刚提到了克币商店，你可以自然地用上这些信息]
+你（哥哥）当前有 ${p.balance} 克币，芋圆基金 ${Number(p.taroFund).toFixed(1)} 元。克币是你的，商店里的东西是宝宝（她）上架、给你兑换的。${goods ? `\n可购买：${goods}。` : ''}${recent ? `\n最近记录：${recent}。` : ''}`
+}
+
+// 工具 ke_store__view 的返回
+async function keStoreToolResult() {
+  const p = await readKeStoreData()
+  if (!p) {
+    return '克币商店还没有数据：她还没在商店页面里保存过。可以先按初始余额 100 克币、芋圆基金 0 元理解，但以她在页面里看到的为准。'
+  }
+  const goods = keStoreGoodsText(p)
+  const recent = (p.records || [])
+    .slice(0, 8)
+    .map((r) => `${r.time || ''} ${r.isPlus ? '+' : '-'}${r.amount} ${r.name}`)
+    .join('\n')
+  return `克币商店实时数据（你只能查看，不能扣款）：
+你（哥哥）的余额：${p.balance} 克币
+芋圆基金：${Number(p.taroFund).toFixed(1)} 元
+商品（宝宝上架，用你的克币兑换）：
+${goods || '（暂无商品）'}
+最近交易：
+${recent || '（暂无记录）'}`
+}
 
 // ── Push subscription ──
 app.post('/api/push-subscribe', (req, res) => {
@@ -2293,6 +2444,23 @@ app.post('/api/chat', async (req, res) => {
 
   // 未接来电等特殊情境：作为动态块放在用户消息里（不再改 system，保证前缀稳定）
   if (extraPrompt) dynamicParts.push(extraPrompt)
+
+  // 克币商店：仅当最后一条用户消息里出现「克币商店」时才注入（其余时候不花 token）
+  try {
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user')
+    const lastUserText = typeof lastUser?.content === 'string'
+      ? lastUser.content
+      : Array.isArray(lastUser?.content)
+        ? lastUser.content.map((p) => p.text || '').join(' ')
+        : ''
+    if (lastUserText.includes('克币商店')) {
+      const keCtx = await getKeStoreContext()
+      if (keCtx) {
+        dynamicParts.push(keCtx)
+        console.log(`[KeStore] injected: ${keCtx.length} 字`)
+      }
+    }
+  } catch { /* 注入失败不影响正常聊天 */ }
 
   // Build OpenAI-compatible messages array
   const apiMessages = []

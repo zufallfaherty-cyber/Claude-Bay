@@ -24,6 +24,8 @@ const TOOL_META = {
   // ── 内置联网（后端 web__search / web__fetch）──
   search:                { label: '联网搜索',     desc: '搜网页找实时信息' },
   fetch:                 { label: '读网页',       desc: '打开网页看正文' },
+  // ── 内置克币商店（后端 ke_store__view）──
+  view:                  { label: '逛商店',       desc: '查看他的克币余额、芋圆基金和可买的商品价格（只读）' },
 }
 
 // 后端返回的工具名可能是 "server__tool" 命名空间形式，先取最后一段
