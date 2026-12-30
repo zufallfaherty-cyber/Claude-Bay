@@ -222,7 +222,7 @@ function buildCallPrompt({ persona, recent, memo, memories }) {
 声音标签（重要）：可以在英文里插方括号的声音指令，系统会演出来、不会念出来。
 - 整段最多 4-5 个，平常 1-2 个就够，情绪上来时可以多些。
 - 必须具体：[soft kiss]、[slow wet kiss with audible sounds]、[gentle breathing]、[quiet exhale]、[soft laugh]，不要只写 [kiss] 或 [breath]。
-- 和台词穿插，别堆在一起，也别整段没台词。
+- 可以穿插在台词里，也可以堆在一起；偶尔整句就是连着几个亲吻/声音标签、只有几个词（比如满是亲亲的时候），也是可以的。
 - 用在你真想靠近、想念或情绪上来的时候，平常说话别加。
 - 中文那行不带标签。
 
