@@ -455,10 +455,21 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
       // 只拉最近 100 条：刷新只需要补新消息，全量历史又慢又没必要
       const msgsTask = fetchMessages(sb, sid, uid, 100).then(sbMsgs => {
         if (!alive) return
-        const localIds = new Set(messagesRef.current.map(m => m.id))
-        const newFromSb = sbMsgs.filter(m => !localIds.has(m.id))
-        if (newFromSb.length === 0) return
-        const merged = [...messagesRef.current, ...newFromSb].sort((a, b) => a.timestamp - b.timestamp)
+        const localById = new Map(messagesRef.current.map(m => [m.id, m]))
+        let changed = false
+        for (const m of sbMsgs) {
+          const old = localById.get(m.id)
+          if (!old) {
+            localById.set(m.id, m)
+            changed = true
+          } else if (typeof m.content === 'string' && m.content !== old.content) {
+            // 同一条消息内容会在服务端被更新（例如通话记录：保底文字 → 后台补写的完整旁白）
+            localById.set(m.id, { ...old, content: m.content })
+            changed = true
+          }
+        }
+        if (!changed) return
+        const merged = [...localById.values()].sort((a, b) => a.timestamp - b.timestamp)
         const capped = merged.slice(-MAX_LOADED_MSGS)
         messagesRef.current = capped
         saveMessagesLocal(sid, capped)
@@ -479,6 +490,19 @@ export default function ChatPage({ currentSessionId, setCurrentSessionId, sessio
       setTimeout(stop, 600)
     }
   }, [regenerating])
+
+  // 刚挂断回到聊天页：服务端先写保底记录、后台补旁白；
+  // 这里在 1.5s/5s/10s/20s 后各补拉一次，让记录出现并把保底文字刷成完整总结。
+  const refreshRef = useRef(null)
+  refreshRef.current = handleRefresh
+  useEffect(() => {
+    let ts = 0
+    try { ts = Number(localStorage.getItem('bunny_call_just_ended') || 0) } catch {}
+    if (!ts || Date.now() - ts > 2 * 60 * 1000) return
+    try { localStorage.removeItem('bunny_call_just_ended') } catch {}
+    const timers = [1500, 5000, 10000, 20000].map((ms) => setTimeout(() => refreshRef.current?.(), ms))
+    return () => timers.forEach(clearTimeout)
+  }, [])
 
   // Load settings from Supabase on mount (so ChatPage has correct settings even on new device)
   useEffect(() => {

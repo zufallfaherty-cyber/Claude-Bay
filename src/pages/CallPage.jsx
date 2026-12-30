@@ -504,17 +504,21 @@ export default function CallPage({ currentSessionId }) {
     setPhase('ended')
     try { audioRef.current?.pause() } catch {}
     if (callId) {
-      // 等旁白写完再回去，这样一进聊天页就能看到（最多等 9 秒）
+      // 服务端会先写保底记录并立刻返回（旁白在后台补写），这里最多等 3 秒；
+      // keepalive 保证页面跳走后请求也能发完，不会因为切页/卡顿被取消。
       try {
         await Promise.race([
           fetch(`${API_BASE}/api/call/end`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ callId }),
+            keepalive: true,
           }),
-          new Promise((r) => setTimeout(r, 9000)),
+          new Promise((r) => setTimeout(r, 3000)),
         ])
       } catch {}
+      // 告诉聊天页：刚挂断，需要补拉通话记录（旁白稍后会替换保底文字）
+      try { localStorage.setItem('bunny_call_just_ended', String(Date.now())) } catch {}
     }
     navigate(-1)
   }
@@ -622,7 +626,7 @@ export default function CallPage({ currentSessionId }) {
         {(active || phase === 'ended') && (
           <div
             ref={listRef}
-            className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-end gap-4 w-full max-w-[330px] mx-auto"
+            className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-end gap-3 w-full max-w-[330px] mx-auto"
             style={{
               scrollbarWidth: 'none',
               // 滚动歌词：越往上的旧台词越淡
@@ -643,12 +647,12 @@ export default function CallPage({ currentSessionId }) {
                   className={`text-center ${m.audio ? 'cursor-pointer active:opacity-60 transition-opacity' : ''}`}
                 >
                   <p
-                    className="text-[18px] leading-[1.55] text-[#4b4232]"
+                    className="text-[15px] leading-[1.5] text-[#4b4232]"
                     style={{ fontFamily: 'Georgia, "Times New Roman", serif' }}
                   >
                     {m.en}
                   </p>
-                  {m.zh && <p className="mt-2 text-[12px] leading-relaxed text-[#8b7f68]">{m.zh}</p>}
+                  {m.zh && <p className="mt-1.5 text-[11px] leading-relaxed text-[#8b7f68]">{m.zh}</p>}
                 </div>
               )
             )}

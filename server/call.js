@@ -114,7 +114,8 @@ function buildToneHint(f, text) {
 }
 
 // 精简版模型降级：失败就换下一个
-async function callLLM(messages, { apiKey, apiBase, models, temperature = 0.85, maxTokens = 400 }) {
+// timeoutMs：单次请求超时（上游卡住时不会无限等）
+async function callLLM(messages, { apiKey, apiBase, models, temperature = 0.85, maxTokens = 400, timeoutMs = 30000 }) {
   apiKey = resolveApiKey(apiKey)
   let lastError
   for (const model of models) {
@@ -123,6 +124,7 @@ async function callLLM(messages, { apiKey, apiBase, models, temperature = 0.85, 
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens }),
+        signal: AbortSignal.timeout(timeoutMs),
       })
       const text = await res.text()
       if (!res.ok) {
@@ -209,7 +211,7 @@ function buildCallPrompt({ persona, recent, memo, memories }) {
   return `你正在和小湾通电话。你们是恋人关系。
 
 通话规则（必须遵守）：
-- 像真人打电话：短、自然、口语化。每次只说 1-2 句，英文不超过 25 个单词。
+- 像真人打电话：自然、口语化。每次说 2-4 句，英文一般不超过 55 个单词（可以多说一点，把想说的说完）。
 - 说人话：用短句，允许停顿词和不完整的句子（"嗯……" "等等" "就是……"），不要书面语，不要形容词堆叠，不要排比。
 - 不要旁白，不要动作描写，不要括号里的内容，不要 emoji。
 - 一次最多问一个问题，也可以不问。
@@ -257,13 +259,13 @@ function stripTags(text) {
   return String(text || '').replace(/\[[^\]]*\]/g, ' ').replace(/\s{2,}/g, ' ').trim()
 }
 
-// 兜底：模型偶尔会写出长段，电话里必须短。超过 32 词就截到最后一个句末
+// 兜底：模型偶尔会写出超长段，电话里要控制时长。超过 60 词就截到最后一个句末
 function enforceShort(text) {
   const t = String(text || '').trim()
   if (!t) return t
   const words = t.split(/\s+/)
-  if (words.length <= 32) return t
-  const cut = words.slice(0, 32).join(' ')
+  if (words.length <= 60) return t
+  const cut = words.slice(0, 60).join(' ')
   const m = cut.match(/^[\s\S]*[.!?]/)
   return (m ? m[0] : cut).trim()
 }
@@ -358,7 +360,7 @@ export function createCallRouter(supabaseAdmin, helpers = {}) {
           const raw = await callLLM([
             { role: 'system', content: systemPrompt },
             { role: 'user', content: '（电话刚接通，她还没出声。你先开口。第一句要短、自然，像真的接起电话——可以逗逗她，表达想念，或者只是叫一声她的名字。不要寒暄套话。）' },
-          ], { apiKey, apiBase, models: parseModels(cfg.api_model || process.env.MODEL) })
+          ], { apiKey, apiBase, models: parseModels(cfg.api_model || process.env.MODEL), maxTokens: 600 })
           const r = parseReply(raw)
           if (r) {
             r.en = enforceShort(r.en)
@@ -413,6 +415,7 @@ export function createCallRouter(supabaseAdmin, helpers = {}) {
         apiKey,
         apiBase,
         models: parseModels(cfg.api_model || process.env.MODEL),
+        maxTokens: 600,
       })
       const reply = parseReply(raw)
       if (!reply) throw new Error('模型没有返回可用内容')
@@ -510,28 +513,27 @@ export function createCallRouter(supabaseAdmin, helpers = {}) {
     }
   })
 
-  // 挂断：让模型写一段旁白总结，存成一条居中的「通话记录」
+  // 挂断：先立刻写一条保底「通话记录」，接口马上返回；旁白总结在后台生成后更新同一条消息。
+  // 这样就算 AI 那边卡住/超时，记录也已经落库，不会丢。
   router.post('/end', async (req, res) => {
     const { callId } = req.body || {}
     const call = calls.get(callId)
     if (!call) return res.json({ ok: true })
     calls.delete(callId)
 
+    const seconds = Math.round((Date.now() - call.startedAt) / 1000)
+    const minutes = Math.max(1, Math.round(seconds / 60))
+    const transcript = call.turns.map(t => {
+      if (t.role === 'assistant') return `Claude：${t.content}`
+      return `小湾${t.via === 'voice' ? '（开口说）' : '（打字）'}：${t.content}`
+    }).join('\n')
+
+    let messageId = null
+    let sid = null
     try {
-      const seconds = Math.round((Date.now() - call.startedAt) / 1000)
-      const minutes = Math.max(1, Math.round(seconds / 60))
-
-      const transcript = call.turns.map(t => {
-        if (t.role === 'assistant') return `Claude：${t.content}`
-        return `小湾${t.via === 'voice' ? '（开口说）' : '（打字）'}：${t.content}`
-      }).join('\n')
-
-      let body = ''
-      if (transcript) body = await summarizeCall(transcript, minutes)
-
       if (supabaseAdmin && call.userId) {
         // 没有 sessionId 就落到最近的会话里，避免写进不存在的 session
-        let sid = call.sessionId
+        sid = call.sessionId
         if (!sid) {
           const { data } = await supabaseAdmin.from('chat_messages')
             .select('session_id')
@@ -540,27 +542,59 @@ export function createCallRouter(supabaseAdmin, helpers = {}) {
             .limit(1)
           sid = data?.[0]?.session_id || null
         }
-        if (!sid) return res.json({ ok: true })
-        const { error } = await supabaseAdmin.from('chat_messages').insert({
-          id: crypto.randomUUID(),
-          session_id: sid,
-          user_id: call.userId,
-          role: 'assistant',
-          content: `📞 通话 ${minutes} 分钟\n${body || '你们聊了一会儿。'}`,
-          created_at: new Date().toISOString(),
-        })
-        if (error) console.warn('[Call] 写回聊天失败:', error.message)
+        if (sid) {
+          const id = crypto.randomUUID()
+          const { error } = await supabaseAdmin.from('chat_messages').insert({
+            id,
+            session_id: sid,
+            user_id: call.userId,
+            role: 'assistant',
+            content: `📞 通话 ${minutes} 分钟\n你们聊了一会儿。`,
+            created_at: new Date().toISOString(),
+          })
+          if (error) console.warn('[Call] 写回聊天失败:', error.message)
+          else messageId = id
+        }
       } else {
         console.warn('[Call] 跳过写回：userId=', call.userId)
       }
     } catch (err) {
       console.warn('[Call] 写回聊天失败:', err.message)
     }
-    res.json({ ok: true })
+
+    // 先回前端（挂断不等待 AI）；保底记录已在库里
+    res.json({ ok: true, messageId })
+
+    // 后台补旁白：失败重试，全部失败也保留保底文字
+    if (messageId && transcript) {
+      fillCallSummary({ messageId, transcript, minutes }).catch((err) => {
+        console.warn('[Call] 补通话总结异常:', err.message)
+      })
+    }
   })
 
-  // 通话旁白：第三人称、2-3 句中文
-  // 和记忆库的记忆总结一样，优先交给 DeepSeek 写；没配置就回退到聊天主模型
+  // 后台补全通话旁白：最多试 3 次（间隔 0 / 4s / 12s），成功后更新保底记录
+  async function fillCallSummary({ messageId, transcript, minutes }) {
+    const delays = [0, 4000, 12000]
+    for (const delay of delays) {
+      if (delay) await new Promise((r) => setTimeout(r, delay))
+      try {
+        const body = await summarizeCall(transcript, minutes)
+        if (!body) continue
+        const { error } = await supabaseAdmin.from('chat_messages')
+          .update({ content: `📞 通话 ${minutes} 分钟\n${body}` })
+          .eq('id', messageId)
+        if (!error) return
+        console.warn('[Call] 更新通话总结失败:', error.message)
+      } catch (err) {
+        console.warn('[Call] 补通话总结失败:', err.message)
+      }
+    }
+    console.warn('[Call] 通话总结多次失败，保留保底记录:', messageId)
+  }
+
+  // 通话旁白：第三人称、2-6 句中文
+  // 和记忆库的记忆总结一样，优先交给 DeepSeek 写；没配置或失败就回退到聊天主模型
   async function summarizeCall(transcript, minutes) {
     const messages = [
       {
@@ -586,11 +620,13 @@ export function createCallRouter(supabaseAdmin, helpers = {}) {
         const raw = await callLLM(messages, {
           apiKey: dsKey,
           apiBase: process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/v1',
-          models: [process.env.DEEPSEEK_MODEL || 'deepseek-chat'],
+          models: [process.env.DEEPSEEK_MODEL || 'deepseek-flash'], // 别用 deepseek-chat 别名（会被映射到 v4-pro）
           temperature: 0.7,
           maxTokens: 260,
+          timeoutMs: 20000,
         })
-        return String(raw || '').trim().replace(/^["「]|["」]$/g, '')
+        const out = String(raw || '').trim().replace(/^["「]|["」]$/g, '')
+        if (out) return out
       } catch (err) {
         console.warn('[Call] DS 旁白失败，回退主模型:', err.message)
       }
@@ -601,7 +637,7 @@ export function createCallRouter(supabaseAdmin, helpers = {}) {
       const apiKey = cfg.api_key || process.env.API_KEY
       const apiBase = cfg.api_base || process.env.API_BASE || 'https://api.jiushi.xin/v1'
       if (!apiKey) return ''
-      const raw = await callLLM(messages, { apiKey, apiBase, models: parseModels(cfg.api_model || process.env.MODEL), temperature: 0.7, maxTokens: 260 })
+      const raw = await callLLM(messages, { apiKey, apiBase, models: parseModels(cfg.api_model || process.env.MODEL), temperature: 0.7, maxTokens: 260, timeoutMs: 20000 })
       return String(raw || '').trim().replace(/^["「]|["」]$/g, '')
     } catch (err) {
       console.warn('[Call] 旁白生成失败:', err.message)
