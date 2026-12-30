@@ -132,7 +132,7 @@
 - **改动**：
   - `server/call.js`：`/end` **立刻写保底记录**（`📞 通话 N 分钟\n你们聊了一会儿。`）并马上返回 `{ok, messageId}`；旁白在后台生成（`fillCallSummary`，最多 3 次、间隔 4s/12s，单次调用限时 20s），成功后 UPDATE 同一条消息；全失败也保留保底。`callLLM` 加 `AbortSignal.timeout`。旁白 DeepSeek 默认模型改显式 `deepseek-flash`。
   - 前端 `CallPage.jsx`：挂断 fetch 加 `keepalive`、最多等 3 秒，写 `bunny_call_just_ended` 标记；`ChatPage.jsx`：回到聊天页后 1.5/5/10/20 秒各补拉一次，刷新时支持更新已有消息的 content（保底文字 → 完整旁白）。
-  - **回复放宽**：prompt 从「1-2 句、≤25 词」→「2-4 句、一般 ≤55 词」（去掉「像真人」字样），`enforceShort` 32→60 词，`max_tokens` 400→600。
+  - **回复放宽**：prompt 从「1-2 句、≤25 词」→「2-4 句、一般 ≤50 词」（去掉「像真人」字样），声音标签（情绪词）上限 3→4-5 个且允许堆在一起、偶尔整句只有几个亲亲词，`enforceShort` 32→55 词，`max_tokens` 400→600。
   - **字幕缩小**：英文 18→15px、中文翻译 12→11px、条间距 gap-4→gap-3。
 - **部署**：前端 push `8bde212`、`5eeb9cd`（Vercel）；后端 `call.js` scp 到 `~/bayapi/`（备份 `call.js.bak-20261230`）并重建 bayapi，容器 Up、验证新代码生效。
 

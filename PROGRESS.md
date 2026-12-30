@@ -48,7 +48,7 @@
 - **改动**：
   - `server/call.js`：`/end` **立刻写保底记录**（`📞 通话 N 分钟\n你们聊了一会儿。`）并马上返回 `{ok, messageId}`；旁白在后台生成（`fillCallSummary`，最多 3 次、间隔 4s/12s，单次调用限时 20s），成功后 UPDATE 同一条消息；全失败也保留保底。`callLLM` 加 `AbortSignal.timeout`。旁白 DeepSeek 默认模型改显式 `deepseek-flash`。
   - 前端 `CallPage.jsx`：挂断 fetch 加 `keepalive`、最多等 3 秒，写 `bunny_call_just_ended` 标记；`ChatPage.jsx`：回到聊天页后 1.5/5/10/20 秒各补拉一次，刷新时支持更新已有消息的 content（保底文字 → 完整旁白）。
-  - **回复放宽**：prompt 从「1-2 句、≤25 词」→「2-4 句、一般 ≤55 词」（去掉「像真人」字样），`enforceShort` 32→60 词，`max_tokens` 400→600。
+  - **回复放宽**：prompt 从「1-2 句、≤25 词」→「2-4 句、一般 ≤50 词」（去掉「像真人」字样），声音标签（情绪词）上限 3→4-5 个且允许堆在一起、偶尔整句只有几个亲亲词，`enforceShort` 32→55 词，`max_tokens` 400→600。
   - **字幕缩小**：英文 18→15px、中文翻译 12→11px、条间距 gap-4→gap-3。
 - **部署**：前端 push `8bde212`、`5eeb9cd`（Vercel）；后端 `call.js` scp 到 `~/bayapi/`（备份 `call.js.bak-20261230`）并重建 bayapi，容器 Up、验证新代码生效。
 
@@ -86,7 +86,7 @@
 
 ## 五、按日期索引（细节 → grep PROGRESS-DETAIL.md）
 
-- **2026-12-30** 通话总结防丢：/end 先写保底记录再后台补旁白（3 次重试+20s 超时）、挂断 keepalive、聊天页回来自动补拉并更新旧消息内容；回复放宽到 2-4 句/≤55 词、字幕 18→15px；定位/天气工具：天气跟最新上报位置走（Open-Meteo 坐标粗化到 0.1° 网格）、学校=原桃苑坐标、家坐标只放服务器 compose、location.json AES-256-GCM 加密、get_location 给 AI 精确到小区/地标附近、前端切回前台补报定位（10 分钟节流）
+- **2026-12-30** 通话总结防丢：/end 先写保底记录再后台补旁白（3 次重试+20s 超时）、挂断 keepalive、聊天页回来自动补拉并更新旧消息内容；回复放宽到 2-4 句/≤50 词、声音标签 4-5 个可堆叠、字幕 18→15px；定位/天气工具：天气跟最新上报位置走（Open-Meteo 坐标粗化到 0.1° 网格）、学校=原桃苑坐标、家坐标只放服务器 compose、location.json AES-256-GCM 加密、get_location 给 AI 精确到小区/地标附近、前端切回前台补报定位（10 分钟节流）
 - **2026-12-23** iOS 锁屏收不到主动推送（暂缓）：用户昨晚关开通知开关后锁屏不弹、解锁有横幅；服务器端 nudge/Pushover 全部正常（走 Pushover App，web-push 订阅 0）→ 待查 iPhone 通知设置「锁定屏幕」勾选/专注模式/摘要/重启
 - **2026-12-12** DeepSeek memory key 凌晨被外部调用 70 次 v4-pro、约 10 元 → 排查确认服务器无入侵（登录记录干净、容器凌晨零调用）→ 判定 key 泄露（浏览器自动填充有记录）→ 换 key + 删旧 key + 两处配置替换 + 重启，模型由 `deepseek-chat` 别名改为显式 `deepseek-flash`
 - **2026-12-11** 克币商店上线：页面 https://124-156-142-6.sslip.io/ke-9f4c2e/ + 工具箱「逛商店」（ke_store__view），数据 /api/ke-store ↔ /data/ke-store.json，Caddy handle_path 托管页面
