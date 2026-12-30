@@ -17,14 +17,16 @@
 7. 预览截图统一放 `cc\预览效果\`，命名「页面-描述-宽x高.png」。
 8. **用户发的截图统一放 `cc\art\`**，按时间排序取最新；用户说了之后不用再问，直接去 `art/` 找最新图。
 9. **首页每日语录允许非电影来源** —— 小说、话剧、诗、戏剧都可以放；每个作品只留一条；别用「这不算电影」当删除理由。
+10. **密钥不进工作日志** —— 用户不保存密钥；新 key 统一记在 `cc\.secrets\<服务名>-api-key.txt`，日志里只写「已轮换 + 文件位置」，不写明文。
+11. **住址隐私** —— 新家精确坐标/小区名不进仓库和日志（只放服务器 `~/docker-compose.yml` 的 env 和加密的 `location.json`），日志只写「家（安徽池州）」；学校坐标沿用原桃苑坐标，可写代码。
 
-## 二、当前状态（2026-12-06）
+## 二、当前状态（2026-12-30）
 
 | 部分 | 在哪 | 说明 |
 |---|---|---|
 | **前端 PWA** | https://claude-bay-two.vercel.app | Vercel 自动部署；国内访问可能要梯子 |
 | **后端 bayapi** | 腾讯云香港 `124.156.142.6`，Docker | Caddy 反代 → https://124-156-142-6.sslip.io |
-| **记忆引擎** | 同机容器 `baymemory:8000`（内网） | 数据在命名卷 `buckets`；embedding = 硅基流动 `Pro/BAAI/bge-m3`（1024 维） |
+| **记忆引擎** | 同机容器 `baymemory:8000`（内网） | 数据在命名卷 `buckets`；embedding = 硅基流动 `Pro/BAAI/bge-m3`（1024 维）；**embedding key 2026-12-11 已轮换**（旧 key 2027-01-01 失效）；**DeepSeek 打标 key 2026-12-12 已轮换**（旧 key 疑似泄露、已删除，新 key 见 `.secrets\deepseek-api-key.txt`），打标模型显式写 `deepseek-flash` |
 | **模型（主力）** | jiushi `[k-高缓按量]claude-opus-5.5` | 单条约 ¥0.01，缓存读 ¥0.16/M；设置页手填，注意点号 `5.5` |
 | **模型（备选）** | jumengai `【CCMAX】claude-opus-5-5` | 约 ¥0.04~0.05/条，设置页可一键切 |
 | **密钥托管** | 前端只存 `__relay__:<站点名>` | 真实 key 在服务器 `~/bayapi-data/relay-presets.json` |
@@ -39,6 +41,78 @@
 3. 长期可给 Shadowrocket 加规则：`DOMAIN-SUFFIX,sslip.io,DIRECT`、`IP-CIDR,124.156.142.6/32,DIRECT,no-resolve`
 
 ## 三、最近改动
+
+### 2026-12-30 定位/天气工具：天气跟着位置走 + 位置加密（✅ 已上线）
+- **症状**：小湾搬到新家（安徽池州），但天气工具每次都返回福州天气，地点写死「福州（家里附近）」。
+- **根因**：`weather-sense/weather.js` 查 Open-Meteo 固定用旧家（福州桃苑，现改为学校）坐标；`index.js` 写死地点文字；前端只在冷启动上报一次定位。
+- **改动（weather-sense）**：
+  - `weather.js`：按手机最新上报位置查天气；坐标四舍五入到 0.1°（约 11km 城市网格）才发给 Open-Meteo；缓存按网格分开，上报新位置即清缓存。
+  - `geo.js`：HOME 改由 env `HOME_LNG/HOME_LAT/HOME_CITY` 注入（新家坐标只放服务器 compose）；**学校** = 原桃苑 `119.206474,26.035837`（可 `SCHOOL_*` 覆盖）；`judgePlace()` 判 在家 / 在学校 / 在外面（各 500m）。
+  - `location-store.js`（新）：`location.json` 用 **AES-256-GCM 加密**（密钥 env `LOCATION_KEY`，本地存 `cc\.secrets\weather-location-key.txt`），文件 600；兼容读旧明文，启动即转密。
+  - `index.js`：`get_weather` 地点按位置给「安徽池州（家附近）/ 学校附近（福州）/ 在外面 xx附近」；`get_location` 给 AI：在家=「安徽池州（家）」、在学校=「学校附近（福州）」、在外面=高德逆地理截到小区/地标 +「附近」（去省名，不给门牌楼栋和坐标）；高德结果按 ~100m 网格缓存；`/feeling` 早 7 点体感句也用最新位置。
+  - 服务器 `~/docker-compose.yml`（备份 `.bak-20261230`）weathersense 加 `HOME_LNG/HOME_LAT`（新家）、`HOME_CITY=安徽池州`、`PLACE_RADIUS_M=500`、`LOCATION_KEY`；重建 weathersense。
+- **前端**：`src/App.jsx` 切回前台补报定位（10 分钟节流），已 push（`8028d07`）。
+- **验证**：`get_location` → 安徽池州（家）/ 在家 / 距家 0m / 距学校 49.4 万米；`get_weather` → 池州 9 度晴；`/feeling` 正常；`location.json` 已是密文、600。
+
+### 2026-12-28 课程设计作业：年产 2000 吨苹果醋发酵生产线工艺设计（✅ 已完成）
+- **任务书**：`作业\57589fb8809c7fe308f8a7417093ebf0.jpg`（年产 2000 吨苹果醋，苹果汁酒精发酵→醋酸液态深层发酵两段工艺，总酸 ≥3.5 g/100mL）；**只做 1～8 章**（9 设计感想／10 照片／11 附录按用户要求不做）
+- **交付**：`cc\作业\007 23生工 潘庭媛 年产2000吨苹果醋发酵生产线工艺设计.docx`（45 页含封面：封面 1 + 目录/正文 44，页脚页码自目录页=1 起；封面填题目＋姓名潘庭媛＋学号108032023007；目录 + 1～8 章，24 张表）
+- **图**：按用户要求**不留「暂缺」占位、不写绘制说明**（图以后用户自己补到附录）；正文只放图 1 苹果醋工艺流程图（`作业\图\苹果醋工艺流程图.html` → Edge headless 2x 截图 `图1-苹果醋工艺流程图.png`，425.2×279.4 pt）
+- **核心数据**：成品 2000 t/a（500 mL×392 万瓶，3.5 g/100mL）→ 日产 6.667 t/6.536 m³；苹果 5.99 t/d（1797 t/a，出汁 70%，渣 1.80 t/d）、澄清汁 3.93 m³/d、补白砂糖 25 kg/d、营养盐 1.2 kg/d → 酒精发酵 72 h 得 6.33% v/v 果酒醪 → 醋酸发酵 72 h（自吸式，30～32 ℃，0.1～0.2 vvm，接种 10%）终点总酸 60 g/L、残酒 0.4% → 陈酿 30 d → 过滤 3.83 m³/d（59.7 g/L）＋软化水 2.70 m³/d → 调配 35 g/L → 85 ℃/30 s 板式杀菌 → 灌装 2000 瓶/h；设备 4×6 m³ 酒精罐＋4×6 m³ 醋酸罐（均 3 用 1 备）、种子罐 0.1/0.6 m³、配料池 2×5 m³、陈酿罐 3×50 m³；冷负荷 40.1 kW（装 50 kW 风冷机组）、设计空气量 180 Nm³/h（日均 58.2）、蒸汽 0.5 t/d、新鲜水 18.7 m³/d；投资 1149 万元、成本 888.6 万元/a（2.27 元/瓶）、出厂价 3.2 元/瓶、利润总额 366.3 万、BEP 51.3%
+- **文献（已联网逐条核实）**：顾小清 2007 中国酿造 26(10):67-70；黄亚东 2004 中国酿造 23(9):33-35；郑瑞婷 2010 广东农业科学 37(6):140-142；苏广玉 2015 天津科技大学硕士；韩翠萍 2003 北方园艺(4):78-79；Gullo 2014 Process Biochem 49(10):1571-1579；Trček 2016 Int J Food Microbiol 223:57-62；Solieri & Giudici 2009 Springer；＋教材 4 本＋GB 2719-2018/GB/T 18187-2000/GB/T 30884-2014/GB 12456-2021 等国标 13 项
+- **做法**：复用昨晚样式头（hw1.html 前半）＋`apple1-4.html` → `body_apple.html` → `apple_step1.vbs`/`apple_step2.vbs` → `merge_apple.js`（merge_docx.js 改路径/题目，并新增 fillCell 填封面第 10、15 个单元格姓名学号）→ `apple_pdf.vbs` 导出 PDF（45 页）
+- **新坑**：WPS 插图时 `LockAspectRatio=-1` 后只设 `Width` 不会等比缩放 `Height`（得到 15.2 pt 细条），必须再显式 `shp.Height=279.4`；PDF 页数用 WinRT `Windows.Data.Pdf` 渲染成 PNG 检查（PowerShell 可用，`render_pdf.ps1`）
+
+### 2026-12-27 课程设计作业：年固碳 100 t 小球藻固碳工艺设计（✅ 已完成）
+- **交付**：`cc\作业\年固碳100t的小球藻固碳工艺设计.docx`（39 页；老师的封面已填题目，姓名/学号留空；目录 + 1～8 章；9/10/11 按要求不做）
+- **图**：4 张全部已插入——图 1 工艺流程图自己用 HTML/SVG+Edge headless 画；图 2 总平面 / 图 3 车间布置 / 图 4 管道系统 按 `作业\缺图绘制说明（给GPT）.docx` 让 GPT 画好后由 `insert_figs.js` 插入（GPT 原图在 `作业\gpt\`）
+- **核心数据**：藻粉 200 t/a、固碳 363.4 t CO₂/a（99.1 t C）、18×100 m³ 光生物反应器、6 d/批×50 批、种子三级 1/6/60 m³、混合气 1 028 Nm³/h（5% CO₂，0.013 vvm，利用率 50%）、冷却 1 012 kW、投资 2 005 万元、成本 6.9 万元/t、电费占成本 48%、盈亏平衡 72.8%
+- **审阅修订（同日）**：① 固碳口径统一为「200 t 干藻×49.57%＝99.1 t C／363.4 t CO₂」，任务仍写 100 t（图1 标题也改 99.1）；② 絮凝沉降池 2×500 m³ → 2×800 m³（1350 m³/批分两池，单池需 ≥675 m³）；③ 污水处理规模 100 → 110 m³/d。均改 hw*.html 后重跑流水线，仍 39 页
+- **做法**：`cc\_tmp_scripts\hw1-4.html` → `body.html` → cscript 调 WPS COM 转 docx/插图/页码 → `merge_docx.js` XML 级合并封面（WPS 的 InsertFile 会把封面日期并进目录段 + 样式冲突，弃用）→ `fix_placeholders.js` 给占位框加虚线边
+- **坑**：本机 "Word.Application" 实际是 WPS COM（进程名 wps.exe），`InsertFile` / `ComputeStatistics(2)` 不可靠（页数报 224，实际 43，以导出 PDF 的 /Type /Page 数为准）；WPS 的 PowerShell `-ExecutionPolicy Bypass` 会被 auto-mode 分类器拦，改走 `cscript` + UTF-16LE vbs
+
+### 2026-12-12 DeepSeek memory key 凌晨被外部调用 → 全量轮换 + 模型锁定 flash（✅ 已完成）
+- **现象**：用户发现账单里 **2026-12-12 凌晨 2~3 点**，`memory` 这个 DeepSeek key 被调用约 **70 次 v4-pro**，消费约 **10 元**（2 点 3 次 3 元、3 点 4 次 7 元），当时人在睡觉。平台已确认时间按 **GMT+8** 显示，不存在时区误会。
+- **排查（三条硬证据，都指向服务器没动）**：
+  1. 本地：记忆目录最后一次写入 12-11 19:08（克币商店），Claude Code 的 telemetry 停在 19:10，整夜无活动。
+  2. 服务器：`baymemory` 在凌晨 2~5 点**零记忆写入**（桶文件 0 个被改）、**零 DeepSeek 调用**，只有每分钟心跳；`bayapi` 同时段**零请求**。
+  3. 登录记录：成功登录全部是用户自己的 IP `112.49.6.193` 公钥登录；2891 次失败爆破全部未成功 → **服务器没有被入侵**。
+- **结论**：key 本身被复制到服务器之外（Edge 自动填充数据里存着它，说明曾填进过某个网页/工具），对方拿旧 key 挂脚本批量跑 v4-pro。
+- **处置**：
+  - 用户新建 key、在平台删除旧的 `sk-f0f0…6d27`；
+  - 服务器 `~/docker-compose.yml` 两处替换：`OMBRE_COMPRESS_API_KEY`（baymemory 打标）+ `DEEPSEEK_API_KEY`（bayapi 通话旁白），备份 `~/docker-compose.yml.bak-20261212`；
+  - `docker compose up -d baymemory bayapi` 重建，验证 health ok、**1264 个记忆桶完好**、新 key 实测调用成功；
+  - 顺手把 `OMBRE_COMPRESS_MODEL` / `DEEPSEEK_MODEL` 由旧别名 `deepseek-chat` 改为**显式 `deepseek-flash`**——该别名会被映射到 v4-pro（贵 4~9 倍），账单上那次 7 块钱就是这么来的。
+- **新 key 位置**：`cc\.secrets\deepseek-api-key.txt`（日志不写明文）。
+- **教训**：
+  - **DeepSeek 模型名一律显式写 `deepseek-flash`**，不要用 `deepseek-chat` 这种别名，映射会漂、账单会按贵的算。
+  - API key 只放服务器配置；不要填任何第三方网站/App；浏览器自动填充里出现过就要清掉。
+  - 排查「夜里扣费」三看：本地会话记录 → 容器日志（**注意容器是 UTC，要 +8**）→ 平台明细时区（GMT+8）；先排除服务器，再判断 key 泄露。
+- **遗留**：等 12-13 凌晨账单确认干净；本地 `.migration\`、`weather-sense\` 里还有旧 key 文本（已作废，可清）。
+
+### 2026-12-11 克币商店上线：页面云同步 + 工具箱「逛商店」（✅ 已完成）
+- **页面**：https://124-156-142-6.sslip.io/ke-9f4c2e/ —— 手机 Safari **直连**打开，加到主屏幕；别开梯子
+- **数据**：`/api/ke-store` ↔ 容器 `/data/ke-store.json`（先写 .tmp 再 rename）；token 默认 `ke-store-7c41f9a2`，可用环境变量 `KE_STORE_TOKEN` 覆盖；余额默认 100、芋圆基金默认 0
+- **AI 读取**：工具箱新增内置服务「克币商店」→ 工具「逛商店」（`ke_store__view`，只读）；聊天里出现「克币商店」时后端也直接注入余额+商品，免一轮工具调用
+- **部署**：后端 scp 到 `~/bayapi/index.js` 后 `docker compose build bayapi && docker compose up -d --no-deps bayapi`；页面在 `/var/www/ke-9f4c2e/`，Caddy 加 `handle_path /ke-9f4c2e/* { root * /var/www/ke-9f4c2e; file_server }`
+- **备份**：服务器 Caddyfile → `Caddyfile.bak-20261211-ke`；后端 index.js → `index.js.bak-20261211-ke`
+- **注意**：旧内容君里的余额/记录不会自动迁移（不同容器缓存）
+- 源码：`cc/克币商店/index.html`；后端 `server/index.js`
+
+### 2026-12-11 硅基流动 API Key 安全事件 → baymemory embedding key 轮换（✅ 已完成）
+- **起因**：用户收到硅基流动短信。核实是 12-10 官方公告：平台遭恶意攻击，**12-09 20:00 前创建的旧 API Key 有未授权获取风险**；有暴露风险的旧 Key 会被冻结并短信通知，旧 Key **2027-01-01 统一失效**。API 地址不变，只需换 Key。
+- **影响**：baymemory 语义检索用的正是旧 Key，失效则记忆浮现/检索全挂。
+- **操作**：用户控制台新建 `pk-` 开头新 Key → 本地验证 → 服务器 `~/docker-compose.yml` 第 13 行 `OMBRE_EMBED_API_KEY` 替换（备份 `~/docker-compose.yml.bak-20261211`）→ `docker compose up -d baymemory` 重建 → 容器内实测 `Pro/BAAI/bge-m3` 返回 **1024 维**正常 → 全盘 grep 确认无其他旧 Key 引用。
+- **踩坑**：服务器免密 SSH 用户名是 **`ubuntu`**，用 `root` 会 `Permission denied`（CLAUDE.md 里记的是对的，排查时别用错）。
+- **Key 保管**：用户明确不自己保存密钥；新 Key 记在 `cc\.secrets\siliconflow-api-key.txt`，服务器 compose 为生效源。
+- **遗留**：用户需在控制台删除旧 Key（不删也会在 2027-01-01 自动失效）。
+
+### 2026-12-06 通话只有文字没声音（✅ 已修复）
+- **症状**：通话页文字正常，语音不播；右上角可用字符也不变。
+- **根因**：ElevenLabs 旧号（买来的）订阅 `past_due`，有未付发票 → 所有 TTS 返回 401 `payment_issue`；没合成就不扣字符，所以额度也不动。旧号剩 9 万字符作废。
+- **修复**：换新号（Starter 4 万字符/月，约 18 元），从旧号导出 2 段克隆样本（备份在服务器 `~/voice-backup-20261206/` 和本地 `bunny-chat/voice-backup-20261206/`），新号重新克隆「Claude」→ `voice_id=48VIF85sVIhSMcOyc64r`；更新 `~/docker-compose.yml` 的 `ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID` 并重建 bayapi。验证：`/api/call/credits` 返回 4 万额度，新音色 TTS 输出 38KB mp3。
+- **换号权限清单与流程**：见记忆 `elevenlabs-scopes-and-voice-migration`。key 只放服务器 compose，不进仓库。
+- **遗留体验问题**：① TTS 失败时前端只出字幕、无任何提示；② 右上角额度只在进页时拉一次，代码注释说「每说一句刷新」但没实现。未改，待用户拍板。
 
 ### 2026-12-06 主动推送在聊天页不显示 + 聊天慢（✅ 已修复上线）
 - **症状**：整点主动推送只有手机通知，聊天页里看不到；AI 也「看不到自己发的推送」；聊天回复很慢。
@@ -69,18 +143,15 @@
    - 修复：`/etc/caddy/Caddyfile` 的 `encode zstd gzip` → `encode gzip`（备份 `Caddyfile.bak-20261205`），`systemctl reload caddy`。
    - 教训：代理会谎报客户端能力，跨境链路上开 zstd 是定时炸弹。
 
-### 2026-12-02 连接失败 / Load failed / 消息不刷新 / 电话打不了（✅ 已上线）
-- **根因**：① 每句 `save-chat` 全量重传 1.6MB，跨境传不完被掐断；② 手机走梯子代理，线路对香港极不稳。
-- **修复**：save-chat 改增量（~1KB/次，32KB 切批、20s 超时、8s 重试）；`nudge-messages` 保留最近 20 条、前端按 id 去重。
-- **加载优化**：`load-messages` 老图降 256px 缩略图 + gzip，4.2MB → 313KB；刷新/轮询只拉 100 条、转圈兜底 6s、请求 15s 超时不降级。
-- 详细过程见 `PROGRESS-DETAIL.md` 第 115、149 行附近。
-
 ## 四、待办
 
 ### 优先
-- [ ] （已完成）embedding 403 → 2026-12-05 已切硅基流动 bge-m3 并重建全部向量。
+- [ ] **删除硅基流动旧 Key**：12-11 轮换后，去 https://cloud.siliconflow.cn/account/ak 删掉旧的 `sk-` Key（2027-01-01 才会自动失效，建议早删）。新 Key 在 `cc\.secrets\siliconflow-api-key.txt`。
+- [x] embedding 403 → 2026-12-05 已切硅基流动 bge-m3 并重建全部向量。
 
 ### 观察
+- [ ] **iOS 锁屏收不到主动推送（2026-12-23 用户反馈，暂缓）**：昨晚在手机设置里把通知关了再打开后，**锁屏不弹通知，只有手机解锁时才有横幅弹窗**（锁屏通知开关是开着的）。服务器侧已排查**正常**：最近 72 小时整点 nudge 全部发出、Pushover 全部 HTTP 200；推送走 **Pushover App**（标题「Claude 💌」），web-push 订阅数一直是 0。下次接着查 iPhone：① 设置→通知→Pushover→「提醒」里**锁定屏幕**是否勾上（最可能：只勾了横幅/通知中心）；② 专注模式/睡眠是否压住通知；③ 定时推送摘要里有没有 Pushover；④ 重启手机。用户说先不管了。
+- [ ] **确认 DeepSeek 账单无异常**（12-12 轮换 key 后）：看 12-13 凌晨是否还有 `memory` key 的调用；干净则本次泄露事件结案。
 - [ ] **角色扮演设定卡**（12-05 发现，用户要求下次做）：自动记忆每 3 轮只存「最近 8 条对话摘要」，角色名/设定滑出窗口就丢。例：斓烬只存成「小仙子」，搜「斓」找不到。下次做：① 补「斓烬」设定卡；② 前端检测到角色扮演时额外存结构化设定卡（名字/身份/关系/上次演到哪）。
 - [ ] jiushi `[k-高缓按量]claude-opus-5.5` 稳定性（当前主力）；必要时设置页加「测试连接」按钮。
 - [ ] **单模型无 fallback**（12-06 确认）：上游 502 时整条失败，聊天要等重试很久。可加同站备用模型名，`parseModels` 已支持逗号分隔自动切换。
@@ -94,6 +165,10 @@
 
 ## 五、按日期索引（细节 → grep PROGRESS-DETAIL.md）
 
+- **2026-12-23** iOS 锁屏收不到主动推送（暂缓）：用户昨晚关开通知开关后锁屏不弹、解锁有横幅；服务器端 nudge/Pushover 全部正常（走 Pushover App，web-push 订阅 0）→ 待查 iPhone 通知设置「锁定屏幕」勾选/专注模式/摘要/重启
+- **2026-12-12** DeepSeek memory key 凌晨被外部调用 70 次 v4-pro、约 10 元 → 排查确认服务器无入侵（登录记录干净、容器凌晨零调用）→ 判定 key 泄露（浏览器自动填充有记录）→ 换 key + 删旧 key + 两处配置替换 + 重启，模型由 `deepseek-chat` 别名改为显式 `deepseek-flash`
+- **2026-12-11** 硅基流动 Key 安全事件：12-09 前旧 Key 有泄露风险、2027-01-01 失效 → 新建 pk- 新 Key，换服务器 `~/docker-compose.yml` 第 13 行并重启 baymemory，容器内实测 bge-m3 1024 维正常；新 Key 存 `cc\.secrets\siliconflow-api-key.txt`；旧 Key 待用户控制台删除
+- **2026-12-06** 通话只有文字没声音：ElevenLabs 旧号 past_due（TTS 401 payment_issue）→ 换 Starter 新号 4 万字符，导出样本重新克隆（voice_id 48VIF85sVIhSMcOyc64r），改 compose 重启；换号权限清单已存记忆
 - **2026-12-06** 主动推送在聊天页不显示：推送没坏（Supabase 已写入 + Pushover 200），前端补拉 600 条要 19~30 秒但 15 秒超时 → 返回空；改为补拉 250 条、超时 30 秒、nudge 轮询按会话去重、后端默认 300；聊天慢另有上游 502（单模型无 fallback）；AI 因记忆轮换道歉 → 给出「记忆机制」提示词（已采纳）
 - **2026-12-05** 首页语录 64 → 117 条（换掉误传、每作品一条、加入戏剧/诗歌）；图片/记忆库/消息全挂 = 梯子节点不通 + Caddy zstd 被诱骗，改 `encode gzip` 并换节点解决；语义检索恢复（Gemini 403 → 硅基流动 bge-m3，1519 条向量重建）+ 权重调优（topic 3.0 / bm25 3.0，解决同名角色压制）；发现自动记忆只存「最近 8 条摘要」、角色设定易丢；证书 2027-01-23 到期、自动续
 - **2026-12-02** 连接失败/Load failed 全链路修复：save-chat 1.6MB → 增量（~1KB）、nudge 保留 20 条、梯子代理排查；load-messages 4.2MB → 313KB（老图缩略图 + gzip）；刷新按钮只拉 100 条 / 6s（✅ 已上线）

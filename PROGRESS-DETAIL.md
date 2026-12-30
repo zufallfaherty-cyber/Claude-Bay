@@ -7,6 +7,10 @@
 
 ## 目录
 
+- **2026-12-12**
+  - DeepSeek memory key 凌晨被外部调用 70 次 v4-pro → 判定 key 泄露，全量轮换 + 模型锁定 flash（✅ 已完成）
+- **2026-12-11**
+  - 硅基流动 API Key 安全事件 → baymemory embedding key 轮换（✅ 已完成）
 - **2026-12-02**
   - 前端连接失败/Load failed/消息不刷新/电话打不了：save-chat 1.6MB 增量修复 + 梯子代理排查（✅ 已上线）
   - 加载优化：load-messages 4.2MB → 313KB（老图缩略图 + gzip）；刷新按钮只拉 100 条/6s（✅ 已上线）
@@ -111,6 +115,68 @@
   - 今日完成
 ---
 
+
+## 2026-12-12 DeepSeek memory key 凌晨被外部调用 70 次 v4-pro：判定泄露并全量轮换（✅ 已完成）
+
+### 起因
+用户早上 08:00 问「昨晚做记忆库整理了吗，一晚上 ds 吞了我 20 块」。补充线索：账单显示调用的是 `memory` key，凌晨 2 点 3 次 3 元、3 点 4 次 7 元；平台提示**所有日期按 GMT+8 显示**；模型是 `deepseek-v4-pro`，约 70 次，当时人在睡觉。
+
+### 排查过程（按顺序）
+1. **本地 Claude Code**：昨晚会话 `826f2eb9`（18:53–19:08）是克币商店上线，结束后整夜无进程；`.claude/telemetry` 最后写入 19:10；记忆目录最后一次改动 12-11 19:08（`ke-store-page.md`）。→ 本地没做记忆库整理。
+2. **服务器定时任务**：crontab 只有 `0 4 * * 0 ~/ombre-tools/weekly_clean.sh`（周日 4 点）；systemd timers 无相关；12-12 是周六，没跑。
+3. **容器日志（注意：两个容器时区都是 UTC，显示时间要 +8）**：
+   - `baymemory` 在 UTC 18:30–20:00（北京 02:30–04:00）共 180 行，全部是每分钟心跳；`deepseek` / `op=hold` / `breath entry` 关键词 0 命中。
+   - `bayapi` 同一时段 0 行日志（无任何请求）。
+   - 按小时统计：DeepSeek 调用只出现在 UTC 22/23/00（对应北京 6/7/8 点 nudge 的 breath），凌晨 UTC 18–19 无。
+4. **文件系统**：`~/Ombre-Brain/buckets` 在 12-12 02:00–05:00 被修改的文件 **0 个**（12-11 同时段也是 0）。
+5. **入侵排查**：`last` 只显示 11-08 开机；`auth.log` 中成功登录全部来自 `112.49.6.193`（用户自家 IP）的公钥登录；`Failed password` 共 2891 次，全部未进入。→ **服务器没有被黑**。
+6. **泄露线索**：`.preview/edge-profile/Default/Web Data` 里有该 key → Edge 把它当表单数据保存过，说明曾手动粘贴进某个网页输入框；`.claude/history.jsonl` 和几个旧会话 jsonl 里也出现过该 key 文本。
+
+### 结论
+服务器侧（容器、定时任务、SSH）全部干净；凌晨 70 次 v4-pro 调用来自持有该 key 的**外部程序**，判定 key 泄露后被别人拿去跑脚本。单次约 0.1 元，正是 v4-pro 的小请求价。
+
+### 处置（已执行）
+1. 用户在 platform.deepseek.com 新建 key，并删除旧 key `sk-f0f0…6d27`。
+2. 服务器 `~/docker-compose.yml`（备份 `.bak-20261212`）：
+   - `OMBRE_COMPRESS_API_KEY` → 新 key（baymemory 打标）
+   - `DEEPSEEK_API_KEY` → 新 key（bayapi 通话旁白）
+   - `OMBRE_COMPRESS_MODEL` / `DEEPSEEK_MODEL`：`deepseek-chat` → **`deepseek-flash`**
+3. `sudo docker compose up -d baymemory bayapi` 重建容器。
+4. 验证：两容器 health ok；baymemory `buckets: 1264`、`decay_engine: running`；容器内用新 key 发测试请求返回 `model=deepseek-flash`；容器环境变量确认两处模型名均为 `deepseek-flash`。
+5. 新 key 存 `cc\.secrets\deepseek-api-key.txt`（日志不写明文）。
+
+### 为什么会这么贵（重要认知）
+- DeepSeek 当前只对外提供 `deepseek-flash` 和 `deepseek-v4-pro`；旧别名 `deepseek-chat` 会被映射，实测当时映射到了 **v4-pro**。
+- v4-pro 价格约为 flash 的 **4~9 倍**（off-peak 未命中输入 ¥4.75/M vs ¥1.08/M；输出 ¥14.3/M vs ¥4.32/M）。
+- flash / v4 默认开启思考模式，思考 token 按输出价计费。
+- 同样的记忆打标，按 pro 计费就变成每次约 0.1 元，70 次 ≈ 7 元。
+- **今后一律显式写模型名 `deepseek-flash`**。
+
+### 排查方法论（以后复用）
+- 「夜里扣费」三看：① 本地会话/文件时间 ② 容器日志（UTC，+8）③ 平台明细的时区标注。
+- 平台写 GMT+8 就别再怀疑时区。
+- 先用登录记录排除入侵，再定位 key 泄露。
+
+### 遗留
+- 12-13 早上确认账单无凌晨调用。
+- 本地 `.migration\baymemory.env`、`.migration\docker-compose.yml`、`weather-sense\docker-compose.yml` 仍含旧 key 文本（已作废，可清理）。
+- 建议用户清 Edge 自动填充里的旧 key；开启 DeepSeek 余额提醒。
+
+
+
+## 2026-12-11 硅基流动 API Key 安全事件：baymemory embedding key 轮换（✅ 已完成）
+
+- **起因**：用户收到硅基流动短信，让「改 API」。核实为其 2026-12-10 官方公告：平台遭恶意攻击，部分用户的 API Key 存在未授权获取风险；对明确暴露且无正常业务调用的旧 Key 自动冻结，并短信通知账户；**2026-12-09 20:00 前创建的旧 Key 将于 2027-01-01 统一失效清理**。API 地址不变（仍为 `https://api.siliconflow.cn/v1`），只需要换 Key。影响范围仅 siliconflow.cn。
+- **影响面**：baymemory 语义检索（`Pro/BAAI/bge-m3`）用的正是旧 Key（`sk-uafy…`），Key 被冻结/失效会导致记忆浮现与检索全部失灵，进而聊天上下文丢记忆。
+- **操作步骤**：
+  1. 用户在控制台新建新版 Key（`pk-` 开头），本地用 `BAAI/bge-m3` 验证可用。
+  2. SSH 登录服务器：**免密用户名是 `ubuntu`，不是 `root`**——先用 root 试过，返回 `Permission denied (publickey,password)`，容易误判成需要密码。
+  3. 旧 Key 明文写在 `~/docker-compose.yml` 第 13 行 `OMBRE_EMBED_API_KEY`（不是 `.env`，不是 `baymemory-config.yaml`）。先备份为 `~/docker-compose.yml.bak-20261211`，再用 sed 精确替换旧 Key 串。
+  4. `cd ~ && docker compose up -d baymemory` 重建容器（环境变量变化会自动 recreate）；`docker exec baymemory env | grep OMBRE_EMBED_API_KEY` 确认新 Key 已注入。
+  5. 容器内用 python + 容器环境变量真实调用一次付费模型 `Pro/BAAI/bge-m3`，返回 **1024 维**，与 `baymemory-config.yaml` 的 `dim: 1024` 一致。
+  6. 全盘 `grep -rl 旧Key ~`（yml/yaml/env/js/json，排除 .bak）：无其他引用。
+- **Key 保管**：用户明确「复制完不做保存」，新 Key 记录在本地 `C:\Users\22489\Desktop\cc\.secrets\siliconflow-api-key.txt`；服务器 compose 是生效源。工作日志与记忆里只写文件位置，不写明文（已加入速读版工作约定第 10 条）。
+- **遗留**：用户需在 https://cloud.siliconflow.cn/account/ak 删除旧 Key；不删也会在 2027-01-01 自动失效。
 
 ## 2026-12-02 前端「连接失败 / Load failed」：save-chat 1.6MB 增量 + 梯子代理排查（✅ 已上线）
 
@@ -2165,7 +2231,7 @@ const pickContext = (msgs, maxRounds) => {
 - **API 中转站**: https://api.jiushi.xin/v1
 - **API 密钥**: 在设置页配置（后端以 `API_KEY` 环境变量兜底）
 - **模型**: `[企业按量]claude-opus-5-5,[CCMAX]claude-opus-4-6,[企业按量]claude-opus-5-5,[k]claude-opus-4-6`（主模型 5-5 近期返空波动，nudge 回退 4-6）
-- **Google AI Studio Key**: （见服务器 baymemory 容器环境变量 OMBRE_EMBED_API_KEY）
+- **硅基流动 Key**（embedding）: 2026-12-11 轮换的新 key 存 `cc\.secrets\siliconflow-api-key.txt`；服务器 `~/docker-compose.yml` 的 `OMBRE_EMBED_API_KEY` 为生效源（旧的 Google AI Studio Key 已弃用）
 - **VAPID 公钥**: BIJHn8BDhMVnhaisl29-OhL7mmx37cPNijwY8FF2i1mF7XT3aroVDcsHMeWBYeb8jFzzrQBHqREgLQRZH263EQY
 - **VAPID 私钥**: bEkBaHXD0GJ53pSKjqd9qjXYRleHOPf3kd44pNO9gRw
 
