@@ -7,10 +7,20 @@
 
 ## 目录
 
+- **2026-12-30**
+  - 定位/天气工具：天气跟着位置走 + 位置加密（✅ 已上线）
 - **2026-12-12**
   - DeepSeek memory key 凌晨被外部调用 70 次 v4-pro → 判定 key 泄露，全量轮换 + 模型锁定 flash（✅ 已完成）
 - **2026-12-11**
+  - 克币商店上线：页面云同步 + 工具箱「逛商店」（✅ 已完成）
   - 硅基流动 API Key 安全事件 → baymemory embedding key 轮换（✅ 已完成）
+- **2026-12-06**
+  - 通话只有文字没声音（ElevenLabs 旧号欠费 → 换号重新克隆音色）（✅ 已修复）
+  - 主动推送在聊天页不显示 + 聊天慢（✅ 已修复上线）
+- **2026-12-05**
+  - 语义检索修复 + 角色设定检索调优（✅ 已完成）
+  - 首页每日语录大改（✅ 已 push 上线）
+  - 首页图片 / 记忆库 / 消息全部加载不出（✅ 已修复）
 - **2026-12-02**
   - 前端连接失败/Load failed/消息不刷新/电话打不了：save-chat 1.6MB 增量修复 + 梯子代理排查（✅ 已上线）
   - 加载优化：load-messages 4.2MB → 313KB（老图缩略图 + gzip）；刷新按钮只拉 100 条/6s（✅ 已上线）
@@ -115,6 +125,17 @@
   - 今日完成
 ---
 
+## 2026-12-30 定位/天气工具：天气跟着位置走 + 位置加密（✅ 已上线）
+- **症状**：小湾搬到新家（安徽池州），但天气工具每次都返回福州天气，地点写死「福州（家里附近）」。
+- **根因**：`weather-sense/weather.js` 查 Open-Meteo 固定用旧家（福州桃苑，现改为学校）坐标；`index.js` 写死地点文字；前端只在冷启动上报一次定位。
+- **改动（weather-sense）**：
+  - `weather.js`：按手机最新上报位置查天气；坐标四舍五入到 0.1°（约 11km 城市网格）才发给 Open-Meteo；缓存按网格分开，上报新位置即清缓存。
+  - `geo.js`：HOME 改由 env `HOME_LNG/HOME_LAT/HOME_CITY` 注入（新家坐标只放服务器 compose）；**学校** = 原桃苑 `119.206474,26.035837`（可 `SCHOOL_*` 覆盖）；`judgePlace()` 判 在家 / 在学校 / 在外面（各 500m）。
+  - `location-store.js`（新）：`location.json` 用 **AES-256-GCM 加密**（密钥 env `LOCATION_KEY`，本地存 `cc\.secrets\weather-location-key.txt`），文件 600；兼容读旧明文，启动即转密。
+  - `index.js`：`get_weather` 地点按位置给「安徽池州（家附近）/ 学校附近（福州）/ 在外面 xx附近」；`get_location` 给 AI：在家=「安徽池州（家）」、在学校=「学校附近（福州）」、在外面=高德逆地理截到小区/地标 +「附近」（去省名，不给门牌楼栋和坐标）；高德结果按 ~100m 网格缓存；`/feeling` 早 7 点体感句也用最新位置。
+  - 服务器 `~/docker-compose.yml`（备份 `.bak-20261230`）weathersense 加 `HOME_LNG/HOME_LAT`（新家）、`HOME_CITY=安徽池州`、`PLACE_RADIUS_M=500`、`LOCATION_KEY`；重建 weathersense。
+- **前端**：`src/App.jsx` 切回前台补报定位（10 分钟节流），已 push（`8028d07`）。
+- **验证**：`get_location` → 安徽池州（家）/ 在家 / 距家 0m / 距学校 49.4 万米；`get_weather` → 池州 9 度晴；`/feeling` 正常；`location.json` 已是密文、600。
 
 ## 2026-12-12 DeepSeek memory key 凌晨被外部调用 70 次 v4-pro：判定泄露并全量轮换（✅ 已完成）
 
@@ -164,6 +185,15 @@
 
 
 
+## 2026-12-11 克币商店上线：页面云同步 + 工具箱「逛商店」（✅ 已完成）
+- **页面**：https://124-156-142-6.sslip.io/ke-9f4c2e/ —— 手机 Safari **直连**打开，加到主屏幕；别开梯子
+- **数据**：`/api/ke-store` ↔ 容器 `/data/ke-store.json`（先写 .tmp 再 rename）；token 默认 `ke-store-7c41f9a2`，可用环境变量 `KE_STORE_TOKEN` 覆盖；余额默认 100、芋圆基金默认 0
+- **AI 读取**：工具箱新增内置服务「克币商店」→ 工具「逛商店」（`ke_store__view`，只读）；聊天里出现「克币商店」时后端也直接注入余额+商品，免一轮工具调用
+- **部署**：后端 scp 到 `~/bayapi/index.js` 后 `docker compose build bayapi && docker compose up -d --no-deps bayapi`；页面在 `/var/www/ke-9f4c2e/`，Caddy 加 `handle_path /ke-9f4c2e/* { root * /var/www/ke-9f4c2e; file_server }`
+- **备份**：服务器 Caddyfile → `Caddyfile.bak-20261211-ke`；后端 index.js → `index.js.bak-20261211-ke`
+- **注意**：旧内容君里的余额/记录不会自动迁移（不同容器缓存）
+- 源码：`cc/克币商店/index.html`；后端 `server/index.js`
+
 ## 2026-12-11 硅基流动 API Key 安全事件：baymemory embedding key 轮换（✅ 已完成）
 
 - **起因**：用户收到硅基流动短信，让「改 API」。核实为其 2026-12-10 官方公告：平台遭恶意攻击，部分用户的 API Key 存在未授权获取风险；对明确暴露且无正常业务调用的旧 Key 自动冻结，并短信通知账户；**2026-12-09 20:00 前创建的旧 Key 将于 2027-01-01 统一失效清理**。API 地址不变（仍为 `https://api.siliconflow.cn/v1`），只需要换 Key。影响范围仅 siliconflow.cn。
@@ -177,6 +207,42 @@
   6. 全盘 `grep -rl 旧Key ~`（yml/yaml/env/js/json，排除 .bak）：无其他引用。
 - **Key 保管**：用户明确「复制完不做保存」，新 Key 记录在本地 `C:\Users\22489\Desktop\cc\.secrets\siliconflow-api-key.txt`；服务器 compose 是生效源。工作日志与记忆里只写文件位置，不写明文（已加入速读版工作约定第 10 条）。
 - **遗留**：用户需在 https://cloud.siliconflow.cn/account/ak 删除旧 Key；不删也会在 2027-01-01 自动失效。
+
+## 2026-12-06 通话只有文字没声音（✅ 已修复）
+- **症状**：通话页文字正常，语音不播；右上角可用字符也不变。
+- **根因**：ElevenLabs 旧号（买来的）订阅 `past_due`，有未付发票 → 所有 TTS 返回 401 `payment_issue`；没合成就不扣字符，所以额度也不动。旧号剩 9 万字符作废。
+- **修复**：换新号（Starter 4 万字符/月，约 18 元），从旧号导出 2 段克隆样本（备份在服务器 `~/voice-backup-20261206/` 和本地 `bunny-chat/voice-backup-20261206/`），新号重新克隆「Claude」→ `voice_id=48VIF85sVIhSMcOyc64r`；更新 `~/docker-compose.yml` 的 `ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID` 并重建 bayapi。验证：`/api/call/credits` 返回 4 万额度，新音色 TTS 输出 38KB mp3。
+- **换号权限清单与流程**：见记忆 `elevenlabs-scopes-and-voice-migration`。key 只放服务器 compose，不进仓库。
+- **遗留体验问题**：① TTS 失败时前端只出字幕、无任何提示；② 右上角额度只在进页时拉一次，代码注释说「每说一句刷新」但没实现。未改，待用户拍板。
+
+## 2026-12-06 主动推送在聊天页不显示 + 聊天慢（✅ 已修复上线）
+- **症状**：整点主动推送只有手机通知，聊天页里看不到；AI 也「看不到自己发的推送」；聊天回复很慢。
+- **根因**：打开/切换会话时前端补拉 **600 条**消息（压缩后 ~490KB），跨境手机端实测 **19~30 秒**，但前端 **15 秒超时** → 直接返回空数组，推送消息永远合并不进页面。nudge 轮询还会对最近 20 条推送**各拉一次** 100 条（最多 20 个并发请求），进一步拖慢。AI 的上下文 = 前端屏幕上的消息，所以他也看不到。
+- **数据确认**：推送本身没坏——10:00/11:00/12:00 三条都已写入 Supabase（session `30bd6dfb`），Pushover 通知也全部成功（日志 HTTP 200）。
+- **修复**：补拉 600→**250 条**；fetchMessages 超时 15s→**30s**；nudge 轮询按会话去重只拉一次；会话未恢复时也直接渲染；后端 load-messages 默认上限 600→**300**。
+- **聊天慢的另一半**：今早上游模型 502 空响应两次（约 8:20、9:00），单模型无 fallback，重试拖时间。待办。
+- **顺带：AI 因记忆轮换而道歉**。每次发消息按当前话题重新检索 7 条记忆，话题一换上轮某条就消失；他不知道这是「检索结果」，以为是自己编的，于是道歉。已给出「记忆机制」提示词（放设置页 → 性格设定）：告诉他记忆是按当下话题临时挑的片段，出现/消失正常，不要道歉或否定自己；末尾要求不要对她说「记忆/检索/系统」这类词。用户已采纳。
+
+## 2026-12-05 语义检索修复 + 角色设定检索调优（✅ 已完成）
+- **根因**：Gemini 免费层被该项目禁用（403），embedding 全挂 → 语义维度永远 0，只靠字面/情绪/时间匹配。
+- **修复**：切到硅基流动 `Pro/BAAI/bge-m3`（1024 维，¥0.07/M tokens，充 0.2 元够用很久）。key 在 `~/docker-compose.yml` 的 `OMBRE_EMBED_API_KEY`；`baymemory-config.yaml` 配 model/base_url/`dim: 1024`/`api_format: local`（必须 local 才会读 dim）。
+- **重建**：清空旧库后批量重建 **1519 条**向量。踩坑：批量 16 条/次会触发 RPM 429；最终用单条 ~3 秒慢跑（约 40 分钟）跑完。
+- **调优（角色扮演串味）**：`scoring_weights` 从 topic 4.0 / bm25 1.5 → **topic 3.0 / bm25 3.0**。原因：话题分是整句 vs 桶名的模糊匹配，所有"栀玉XX"设定都高分；BM25 带 IDF 能自动降高频词（栀玉）、升稀有词（温砚/柳如眉）。实测温砚相关从第 3 升到前 2，普通聊天召回不受影响。
+- **备份**：`docker-compose.yml.bak-20261205`、`baymemory-config.yaml.bak-weights`。
+- **顺带发现（自动记忆机制缺陷）**：前端 `ChatPage.jsx` 每 3 轮调 `/api/remember`，存的是「最近 8 条消息摘要」（assistant 截断 300 字），不是设定卡。角色名/设定一旦滑出这 8 条就丢失——例：斓烬剧情存成了「角色扮演亲密互动」桶，正文只叫「小仙子」，没有「斓」字，所以搜「斓」命中不了。已记入待办，下次做设定卡。
+
+## 2026-12-05 首页每日语录大改（✅ 已 push 上线）
+- `src/lib/quotes.js` 64 条 → **117 条**，117 个作品，零重复；每个作品只留一条。
+- 剔除网络误传句（《天使爱美丽》《哈利波特》《小王子》等被错误归属的名言）。
+- 新增 40 条电影经典（华语/日本/动画/欧美）+ 13 条非电影来源（小说、话剧、诗、戏剧、散文）。
+- 轮换周期 64 天 → 117 天。
+
+## 2026-12-05 首页图片 / 记忆库 / 消息全部加载不出（✅ 已修复）
+**是两个独立问题叠在一起，别只排查一个。**
+1. **梯子节点连不到香港后端**（主因）：后端日志 15 分钟零请求 → 手机根本没连上。手机打开 `/api/health` 显示不了，**换一个梯子节点后恢复**。
+2. **Caddy 的 zstd 压缩被梯子骗了**（隐藏炸弹）：梯子节点在请求头里注入 `Accept-Encoding: ...zstd`（iPhone 原生不会发），Caddy 就返回 zstd 压缩数据，**iOS Safari 解不了** → 所有大响应 GET（消息/记忆库/相册）卡死；发消息是小 POST 不压缩，所以聊天照常。
+   - 修复：`/etc/caddy/Caddyfile` 的 `encode zstd gzip` → `encode gzip`（备份 `Caddyfile.bak-20261205`），`systemctl reload caddy`。
+   - 教训：代理会谎报客户端能力，跨境链路上开 zstd 是定时炸弹。
 
 ## 2026-12-02 前端「连接失败 / Load failed」：save-chat 1.6MB 增量 + 梯子代理排查（✅ 已上线）
 

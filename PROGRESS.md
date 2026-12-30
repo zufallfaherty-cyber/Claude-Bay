@@ -54,78 +54,6 @@
 - **前端**：`src/App.jsx` 切回前台补报定位（10 分钟节流），已 push（`8028d07`）。
 - **验证**：`get_location` → 安徽池州（家）/ 在家 / 距家 0m / 距学校 49.4 万米；`get_weather` → 池州 9 度晴；`/feeling` 正常；`location.json` 已是密文、600。
 
-### 2026-12-12 DeepSeek memory key 凌晨被外部调用 → 全量轮换 + 模型锁定 flash（✅ 已完成）
-- **现象**：用户发现账单里 **2026-12-12 凌晨 2~3 点**，`memory` 这个 DeepSeek key 被调用约 **70 次 v4-pro**，消费约 **10 元**（2 点 3 次 3 元、3 点 4 次 7 元），当时人在睡觉。平台已确认时间按 **GMT+8** 显示，不存在时区误会。
-- **排查（三条硬证据，都指向服务器没动）**：
-  1. 本地：记忆目录最后一次写入 12-11 19:08（克币商店），Claude Code 的 telemetry 停在 19:10，整夜无活动。
-  2. 服务器：`baymemory` 在凌晨 2~5 点**零记忆写入**（桶文件 0 个被改）、**零 DeepSeek 调用**，只有每分钟心跳；`bayapi` 同时段**零请求**。
-  3. 登录记录：成功登录全部是用户自己的 IP `112.49.6.193` 公钥登录；2891 次失败爆破全部未成功 → **服务器没有被入侵**。
-- **结论**：key 本身被复制到服务器之外（Edge 自动填充数据里存着它，说明曾填进过某个网页/工具），对方拿旧 key 挂脚本批量跑 v4-pro。
-- **处置**：
-  - 用户新建 key、在平台删除旧的 `sk-f0f0…6d27`；
-  - 服务器 `~/docker-compose.yml` 两处替换：`OMBRE_COMPRESS_API_KEY`（baymemory 打标）+ `DEEPSEEK_API_KEY`（bayapi 通话旁白），备份 `~/docker-compose.yml.bak-20261212`；
-  - `docker compose up -d baymemory bayapi` 重建，验证 health ok、**1264 个记忆桶完好**、新 key 实测调用成功；
-  - 顺手把 `OMBRE_COMPRESS_MODEL` / `DEEPSEEK_MODEL` 由旧别名 `deepseek-chat` 改为**显式 `deepseek-flash`**——该别名会被映射到 v4-pro（贵 4~9 倍），账单上那次 7 块钱就是这么来的。
-- **新 key 位置**：`cc\.secrets\deepseek-api-key.txt`（日志不写明文）。
-- **教训**：
-  - **DeepSeek 模型名一律显式写 `deepseek-flash`**，不要用 `deepseek-chat` 这种别名，映射会漂、账单会按贵的算。
-  - API key 只放服务器配置；不要填任何第三方网站/App；浏览器自动填充里出现过就要清掉。
-  - 排查「夜里扣费」三看：本地会话记录 → 容器日志（**注意容器是 UTC，要 +8**）→ 平台明细时区（GMT+8）；先排除服务器，再判断 key 泄露。
-- **遗留**：等 12-13 凌晨账单确认干净；本地 `.migration\`、`weather-sense\` 里还有旧 key 文本（已作废，可清）。
-
-### 2026-12-11 克币商店上线：页面云同步 + 工具箱「逛商店」（✅ 已完成）
-- **页面**：https://124-156-142-6.sslip.io/ke-9f4c2e/ —— 手机 Safari **直连**打开，加到主屏幕；别开梯子
-- **数据**：`/api/ke-store` ↔ 容器 `/data/ke-store.json`（先写 .tmp 再 rename）；token 默认 `ke-store-7c41f9a2`，可用环境变量 `KE_STORE_TOKEN` 覆盖；余额默认 100、芋圆基金默认 0
-- **AI 读取**：工具箱新增内置服务「克币商店」→ 工具「逛商店」（`ke_store__view`，只读）；聊天里出现「克币商店」时后端也直接注入余额+商品，免一轮工具调用
-- **部署**：后端 scp 到 `~/bayapi/index.js` 后 `docker compose build bayapi && docker compose up -d --no-deps bayapi`；页面在 `/var/www/ke-9f4c2e/`，Caddy 加 `handle_path /ke-9f4c2e/* { root * /var/www/ke-9f4c2e; file_server }`
-- **备份**：服务器 Caddyfile → `Caddyfile.bak-20261211-ke`；后端 index.js → `index.js.bak-20261211-ke`
-- **注意**：旧内容君里的余额/记录不会自动迁移（不同容器缓存）
-- 源码：`cc/克币商店/index.html`；后端 `server/index.js`
-
-### 2026-12-11 硅基流动 API Key 安全事件 → baymemory embedding key 轮换（✅ 已完成）
-- **起因**：用户收到硅基流动短信。核实是 12-10 官方公告：平台遭恶意攻击，**12-09 20:00 前创建的旧 API Key 有未授权获取风险**；有暴露风险的旧 Key 会被冻结并短信通知，旧 Key **2027-01-01 统一失效**。API 地址不变，只需换 Key。
-- **影响**：baymemory 语义检索用的正是旧 Key，失效则记忆浮现/检索全挂。
-- **操作**：用户控制台新建 `pk-` 开头新 Key → 本地验证 → 服务器 `~/docker-compose.yml` 第 13 行 `OMBRE_EMBED_API_KEY` 替换（备份 `~/docker-compose.yml.bak-20261211`）→ `docker compose up -d baymemory` 重建 → 容器内实测 `Pro/BAAI/bge-m3` 返回 **1024 维**正常 → 全盘 grep 确认无其他旧 Key 引用。
-- **踩坑**：服务器免密 SSH 用户名是 **`ubuntu`**，用 `root` 会 `Permission denied`（CLAUDE.md 里记的是对的，排查时别用错）。
-- **Key 保管**：用户明确不自己保存密钥；新 Key 记在 `cc\.secrets\siliconflow-api-key.txt`，服务器 compose 为生效源。
-- **遗留**：用户需在控制台删除旧 Key（不删也会在 2027-01-01 自动失效）。
-
-### 2026-12-06 通话只有文字没声音（✅ 已修复）
-- **症状**：通话页文字正常，语音不播；右上角可用字符也不变。
-- **根因**：ElevenLabs 旧号（买来的）订阅 `past_due`，有未付发票 → 所有 TTS 返回 401 `payment_issue`；没合成就不扣字符，所以额度也不动。旧号剩 9 万字符作废。
-- **修复**：换新号（Starter 4 万字符/月，约 18 元），从旧号导出 2 段克隆样本（备份在服务器 `~/voice-backup-20261206/` 和本地 `bunny-chat/voice-backup-20261206/`），新号重新克隆「Claude」→ `voice_id=48VIF85sVIhSMcOyc64r`；更新 `~/docker-compose.yml` 的 `ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID` 并重建 bayapi。验证：`/api/call/credits` 返回 4 万额度，新音色 TTS 输出 38KB mp3。
-- **换号权限清单与流程**：见记忆 `elevenlabs-scopes-and-voice-migration`。key 只放服务器 compose，不进仓库。
-- **遗留体验问题**：① TTS 失败时前端只出字幕、无任何提示；② 右上角额度只在进页时拉一次，代码注释说「每说一句刷新」但没实现。未改，待用户拍板。
-
-### 2026-12-06 主动推送在聊天页不显示 + 聊天慢（✅ 已修复上线）
-- **症状**：整点主动推送只有手机通知，聊天页里看不到；AI 也「看不到自己发的推送」；聊天回复很慢。
-- **根因**：打开/切换会话时前端补拉 **600 条**消息（压缩后 ~490KB），跨境手机端实测 **19~30 秒**，但前端 **15 秒超时** → 直接返回空数组，推送消息永远合并不进页面。nudge 轮询还会对最近 20 条推送**各拉一次** 100 条（最多 20 个并发请求），进一步拖慢。AI 的上下文 = 前端屏幕上的消息，所以他也看不到。
-- **数据确认**：推送本身没坏——10:00/11:00/12:00 三条都已写入 Supabase（session `30bd6dfb`），Pushover 通知也全部成功（日志 HTTP 200）。
-- **修复**：补拉 600→**250 条**；fetchMessages 超时 15s→**30s**；nudge 轮询按会话去重只拉一次；会话未恢复时也直接渲染；后端 load-messages 默认上限 600→**300**。
-- **聊天慢的另一半**：今早上游模型 502 空响应两次（约 8:20、9:00），单模型无 fallback，重试拖时间。待办。
-- **顺带：AI 因记忆轮换而道歉**。每次发消息按当前话题重新检索 7 条记忆，话题一换上轮某条就消失；他不知道这是「检索结果」，以为是自己编的，于是道歉。已给出「记忆机制」提示词（放设置页 → 性格设定）：告诉他记忆是按当下话题临时挑的片段，出现/消失正常，不要道歉或否定自己；末尾要求不要对她说「记忆/检索/系统」这类词。用户已采纳。
-
-### 2026-12-05 语义检索修复 + 角色设定检索调优（✅ 已完成）
-- **根因**：Gemini 免费层被该项目禁用（403），embedding 全挂 → 语义维度永远 0，只靠字面/情绪/时间匹配。
-- **修复**：切到硅基流动 `Pro/BAAI/bge-m3`（1024 维，¥0.07/M tokens，充 0.2 元够用很久）。key 在 `~/docker-compose.yml` 的 `OMBRE_EMBED_API_KEY`；`baymemory-config.yaml` 配 model/base_url/`dim: 1024`/`api_format: local`（必须 local 才会读 dim）。
-- **重建**：清空旧库后批量重建 **1519 条**向量。踩坑：批量 16 条/次会触发 RPM 429；最终用单条 ~3 秒慢跑（约 40 分钟）跑完。
-- **调优（角色扮演串味）**：`scoring_weights` 从 topic 4.0 / bm25 1.5 → **topic 3.0 / bm25 3.0**。原因：话题分是整句 vs 桶名的模糊匹配，所有"栀玉XX"设定都高分；BM25 带 IDF 能自动降高频词（栀玉）、升稀有词（温砚/柳如眉）。实测温砚相关从第 3 升到前 2，普通聊天召回不受影响。
-- **备份**：`docker-compose.yml.bak-20261205`、`baymemory-config.yaml.bak-weights`。
-- **顺带发现（自动记忆机制缺陷）**：前端 `ChatPage.jsx` 每 3 轮调 `/api/remember`，存的是「最近 8 条消息摘要」（assistant 截断 300 字），不是设定卡。角色名/设定一旦滑出这 8 条就丢失——例：斓烬剧情存成了「角色扮演亲密互动」桶，正文只叫「小仙子」，没有「斓」字，所以搜「斓」命中不了。已记入待办，下次做设定卡。
-
-### 2026-12-05 首页每日语录大改（✅ 已 push 上线）
-- `src/lib/quotes.js` 64 条 → **117 条**，117 个作品，零重复；每个作品只留一条。
-- 剔除网络误传句（《天使爱美丽》《哈利波特》《小王子》等被错误归属的名言）。
-- 新增 40 条电影经典（华语/日本/动画/欧美）+ 13 条非电影来源（小说、话剧、诗、戏剧、散文）。
-- 轮换周期 64 天 → 117 天。
-
-### 2026-12-05 首页图片 / 记忆库 / 消息全部加载不出（✅ 已修复）
-**是两个独立问题叠在一起，别只排查一个。**
-1. **梯子节点连不到香港后端**（主因）：后端日志 15 分钟零请求 → 手机根本没连上。手机打开 `/api/health` 显示不了，**换一个梯子节点后恢复**。
-2. **Caddy 的 zstd 压缩被梯子骗了**（隐藏炸弹）：梯子节点在请求头里注入 `Accept-Encoding: ...zstd`（iPhone 原生不会发），Caddy 就返回 zstd 压缩数据，**iOS Safari 解不了** → 所有大响应 GET（消息/记忆库/相册）卡死；发消息是小 POST 不压缩，所以聊天照常。
-   - 修复：`/etc/caddy/Caddyfile` 的 `encode zstd gzip` → `encode gzip`（备份 `Caddyfile.bak-20261205`），`systemctl reload caddy`。
-   - 教训：代理会谎报客户端能力，跨境链路上开 zstd 是定时炸弹。
-
 ## 四、待办
 
 ### 优先
@@ -148,8 +76,10 @@
 
 ## 五、按日期索引（细节 → grep PROGRESS-DETAIL.md）
 
+- **2026-12-30** 定位/天气工具：天气跟最新上报位置走（Open-Meteo 坐标粗化到 0.1° 网格）、学校=原桃苑坐标、家坐标只放服务器 compose、location.json AES-256-GCM 加密、get_location 给 AI 精确到小区/地标附近、前端切回前台补报定位（10 分钟节流）
 - **2026-12-23** iOS 锁屏收不到主动推送（暂缓）：用户昨晚关开通知开关后锁屏不弹、解锁有横幅；服务器端 nudge/Pushover 全部正常（走 Pushover App，web-push 订阅 0）→ 待查 iPhone 通知设置「锁定屏幕」勾选/专注模式/摘要/重启
 - **2026-12-12** DeepSeek memory key 凌晨被外部调用 70 次 v4-pro、约 10 元 → 排查确认服务器无入侵（登录记录干净、容器凌晨零调用）→ 判定 key 泄露（浏览器自动填充有记录）→ 换 key + 删旧 key + 两处配置替换 + 重启，模型由 `deepseek-chat` 别名改为显式 `deepseek-flash`
+- **2026-12-11** 克币商店上线：页面 https://124-156-142-6.sslip.io/ke-9f4c2e/ + 工具箱「逛商店」（ke_store__view），数据 /api/ke-store ↔ /data/ke-store.json，Caddy handle_path 托管页面
 - **2026-12-11** 硅基流动 Key 安全事件：12-09 前旧 Key 有泄露风险、2027-01-01 失效 → 新建 pk- 新 Key，换服务器 `~/docker-compose.yml` 第 13 行并重启 baymemory，容器内实测 bge-m3 1024 维正常；新 Key 存 `cc\.secrets\siliconflow-api-key.txt`；旧 Key 待用户控制台删除
 - **2026-12-06** 通话只有文字没声音：ElevenLabs 旧号 past_due（TTS 401 payment_issue）→ 换 Starter 新号 4 万字符，导出样本重新克隆（voice_id 48VIF85sVIhSMcOyc64r），改 compose 重启；换号权限清单已存记忆
 - **2026-12-06** 主动推送在聊天页不显示：推送没坏（Supabase 已写入 + Pushover 200），前端补拉 600 条要 19~30 秒但 15 秒超时 → 返回空；改为补拉 250 条、超时 30 秒、nudge 轮询按会话去重、后端默认 300；聊天慢另有上游 502（单模型无 fallback）；AI 因记忆轮换道歉 → 给出「记忆机制」提示词（已采纳）
